@@ -19,6 +19,20 @@ class ToolCall:
     id: str
     name: str
     arguments: str  # raw JSON string, validated by the tool registry
+    # Host-specific data that must be sent back unchanged with this call, e.g. Gemini 3's
+    # {"google": {"thought_signature": ...}}; Gemini rejects the next request without it.
+    extra_content: dict[str, Any] | None = None
+
+    def to_message(self) -> dict[str, Any]:
+        """This call as an entry in an assistant message's tool_calls, as the host sent it."""
+        msg: dict[str, Any] = {
+            "id": self.id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments},
+        }
+        if self.extra_content:
+            msg["extra_content"] = self.extra_content
+        return msg
 
 
 @dataclass
@@ -89,7 +103,7 @@ class OpenAICompatibleClient:
             body["tools"] = tools
             body["tool_choice"] = "auto"
         started = False
-        calls: dict[int, dict[str, str]] = {}
+        calls: dict[int, dict[str, Any]] = {}
         finish_reason: str | None = None
         usage: dict[str, int] = {}
         try:
@@ -113,9 +127,21 @@ class OpenAICompatibleClient:
                             yield TextDelta(delta["content"])
                         for tc in delta.get("tool_calls") or []:
                             started = True
-                            slot = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                            index = tc.get("index")
+                            if index is None:
+                                # Gemini sends each parallel call whole, with an id but no index: a new id
+                                # is a new call; a fragment without an id continues the latest one.
+                                ids = {s["id"]: i for i, s in calls.items()}
+                                if tc.get("id") and tc["id"] not in ids:
+                                    index = len(calls)
+                                else:
+                                    index = ids.get(tc.get("id"), max(calls, default=0))
+                            empty = {"id": "", "name": "", "arguments": "", "extra_content": None}
+                            slot = calls.setdefault(index, empty)
                             if tc.get("id"):
                                 slot["id"] = tc["id"]
+                            if tc.get("extra_content"):
+                                slot["extra_content"] = tc["extra_content"]
                             fn = tc.get("function") or {}
                             if fn.get("name"):
                                 slot["name"] += fn["name"]
@@ -128,7 +154,12 @@ class OpenAICompatibleClient:
         except (httpx.HTTPError, json.JSONDecodeError) as exc:
             raise ModelError(f"model stream failed: {type(exc).__name__}", before_first_token=not started) from exc
         tool_calls = [
-            ToolCall(id=c["id"] or f"call_{i}", name=c["name"], arguments=c["arguments"] or "{}")
+            ToolCall(
+                id=c["id"] or f"call_{i}",
+                name=c["name"],
+                arguments=c["arguments"] or "{}",
+                extra_content=c["extra_content"],
+            )
             for i, c in sorted(calls.items())
         ]
         yield StreamEnd(

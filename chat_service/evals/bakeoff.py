@@ -101,10 +101,7 @@ async def run_case(model: ModelClient, case: dict[str, Any], meta: dict[str, Any
                 {
                     "role": "assistant",
                     "content": None,
-                    "tool_calls": [
-                        {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}
-                        for c in end.tool_calls
-                    ],
+                    "tool_calls": [c.to_message() for c in end.tool_calls],
                 }
             )
             for c in end.tool_calls:

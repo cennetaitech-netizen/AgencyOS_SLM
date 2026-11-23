@@ -94,6 +94,51 @@ async def test_tool_call_fragments_are_assembled():
         ("c1", "list_campaigns", {"client_id": "cl_acme"}),
         ("c2", "list_clients", {}),
     ]
+    # Hosts that send no extra data get the plain OpenAI shape back.
+    assert "extra_content" not in end.tool_calls[0].to_message()
+
+
+async def test_gemini_thought_signature_is_kept_and_sent_back():
+    # Gemini 3 attaches a thought signature to each function call and rejects the next request
+    # (400 "Function call is missing a thought_signature") unless it comes back unchanged.
+    signature = {"google": {"thought_signature": "c2lnbmF0dXJl"}}
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            content=sse(
+                [
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "g1",
+                                            "type": "function",
+                                            "function": {"name": "list_clients", "arguments": "{}"},
+                                            "extra_content": signature,
+                                        }
+                                    ]
+                                },
+                                "finish_reason": "tool_calls",
+                            }
+                        ]
+                    },
+                ]
+            ),
+        )
+
+    end = (await collect(client_for(handler), tools=[{"type": "function"}]))[-1]
+    assert len(end.tool_calls) == 1
+    assert end.tool_calls[0].extra_content == signature
+    assert end.tool_calls[0].to_message() == {
+        "id": "g1",
+        "type": "function",
+        "function": {"name": "list_clients", "arguments": "{}"},
+        "extra_content": signature,
+    }
 
 
 async def test_http_error_raises_model_error_before_first_token():
@@ -115,3 +160,34 @@ async def test_fallback_on_primary_failure():
     fb = FallbackModelClient(client_for(bad), client_for(good))
     events = await collect(fb)
     assert events[0].text == "ok" and fb.last_serving_host == "fallback"
+
+
+async def test_parallel_calls_without_index_stay_separate():
+    # Gemini streams parallel calls whole, each with its own id and no "index"; merging them on a
+    # default index produced one call named "list_clientsget_performance" that Gemini rejected.
+    def call(cid, name, args):
+        return {"id": cid, "type": "function", "function": {"name": name, "arguments": args}}
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            content=sse(
+                [
+                    {"choices": [{"delta": {"tool_calls": [call("g1", "list_clients", "{}")]}}]},
+                    {
+                        "choices": [
+                            {
+                                "delta": {"tool_calls": [call("g2", "get_performance", '{"start":"2026-11-16"}')]},
+                                "finish_reason": "tool_calls",
+                            }
+                        ]
+                    },
+                ]
+            ),
+        )
+
+    end = (await collect(client_for(handler), tools=[{"type": "function"}]))[-1]
+    assert [(c.id, c.name, json.loads(c.arguments)) for c in end.tool_calls] == [
+        ("g1", "list_clients", {}),
+        ("g2", "get_performance", {"start": "2026-11-16"}),
+    ]
