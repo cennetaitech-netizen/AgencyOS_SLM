@@ -71,7 +71,9 @@ class Settings(BaseSettings):
 
     # Product API (the existing AgencyOS product)
     product_api_base_url: str = "http://localhost:8000"
-    product_adapter: Literal["http", "mock"] = "mock"
+    # "http": the AgencyOS product API; "store": each org's own data in this database (imports and manual entry,
+    # chat_service/data/); "mock": built-in sample data for development.
+    product_adapter: Literal["http", "store", "mock"] = "mock"
     auth_provider: Literal["dev", "product", "invite"] = "dev"
     # "invite": sign-in with signed invite links, for a hosted test site before the product's own sign-in exists
     # (chat_service/invites.py). Staff create links in the test site or with `python -m chat_service.invites`.
@@ -122,6 +124,9 @@ class Settings(BaseSettings):
     # Production hardening (Phase 12)
     cors_allowed_origins: list[str] = Field(default_factory=list)  # e.g. ["https://app.agencyos.example"]
     max_request_bytes: int = 256_000
+    data_import_max_bytes: int = 10_000_000  # file uploads to POST /chat/data/imports only
+    # Who can import files and add or edit clients, campaigns and results ("store" adapter). Org admins always can.
+    data_editor_role: str = "planner"
     # Fernet keys, first = current: a JSON list, or one key. See chat_service/crypto.py.
     data_encryption_keys: Annotated[list[str], NoDecode] = Field(default_factory=list, repr=False)
     redis_url: str | None = None  # shared rate/concurrency limits across instances
@@ -159,8 +164,8 @@ def production_problems(s: Settings) -> list[str]:
         problems.append("CHAT_AUTH_PROVIDER=dev (header-based identities) is not allowed")
     if s.auth_provider == "invite":
         problems.append("CHAT_AUTH_PROVIDER=invite is for test sites; production uses the product's sign-in")
-    if s.product_adapter != "http":
-        problems.append("CHAT_PRODUCT_ADAPTER must be 'http' (the mock product is for development)")
+    if s.product_adapter == "mock":
+        problems.append("CHAT_PRODUCT_ADAPTER must be 'http' or 'store' (the mock product is for development)")
     if s.payment_provider == "dev":
         problems.append("CHAT_PAYMENT_PROVIDER=dev: use 'manual' (invoice and bank transfer) or a real provider")
     if s.payment_provider != "manual" and s.payment_webhook_secret in ("", "dev-webhook-secret", "change-me"):

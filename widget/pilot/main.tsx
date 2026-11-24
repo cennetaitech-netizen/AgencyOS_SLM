@@ -1,7 +1,7 @@
 // AgencyOS Assistant test site: testers sign in with an invite link (?invite=…); staff create links in "Testers".
 import { StrictMode, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AdminPage, AssistantPanel, BillingPage, ChatApiClient, FEEDBACK_REASONS } from "../src";
+import { AdminPage, AssistantPanel, BillingPage, ChatApiClient, DataPage, FEEDBACK_REASONS } from "../src";
 import "./pilot.css";
 
 const TOKEN_KEY = "aos.invite";
@@ -9,7 +9,7 @@ const STAFF_ROLE = "agencyos_staff";
 const ADMIN_ROLE = "org_admin";
 
 type Me = { user_id: string; org_id: string; display_name: string; roles: string[] };
-type Page = "chat" | "billing" | "settings" | "testers" | "feedback";
+type Page = "chat" | "data" | "billing" | "settings" | "testers" | "feedback";
 type CreatedInvite = { name: string; org_name: string; role: string; expires_at: string; link: string };
 
 let memoryToken: string | null = null; // used when the browser blocks storage
@@ -317,6 +317,7 @@ function App() {
   const canSettings = isStaff || me.roles.includes(ADMIN_ROLE);
   const tabs: [Page, string][] = [
     ["chat", "Chat"],
+    ["data", "Data"],
     ["billing", "Billing"],
     ...(canSettings ? ([["settings", "Settings"]] as [Page, string][]) : []),
     ...(isStaff ? ([["testers", "Testers"], ["feedback", "Feedback"]] as [Page, string][]) : []),
@@ -352,11 +353,12 @@ function App() {
         </div>
       </header>
       <p className="pilot-banner">
-        Test version: campaign figures are sample data, not your real accounts. Rate answers with 👍 / 👎 to tell us
-        what worked.
+        Test version: the assistant answers from the campaign data in the Data tab. Use sample data or exports you're
+        allowed to share for testing. Rate answers with 👍 / 👎 to tell us what worked.
       </p>
       <main className={page === "chat" ? "pilot-main pilot-main--chat" : "pilot-main"}>
         {page === "chat" && <AssistantPanel key={me.user_id} client={client} onBuyTokens={() => setPage("billing")} />}
+        {page === "data" && <DataPage key={me.user_id} client={client} />}
         {page === "billing" && <BillingPage key={me.user_id} client={client} />}
         {page === "settings" && <AdminPage key={me.user_id} client={client} />}
         {page === "testers" && <Testers token={token} />}

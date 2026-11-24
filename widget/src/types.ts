@@ -216,3 +216,117 @@ export interface BillingProfile {
   country: string;
   billing_email: string;
 }
+
+// ------------------------------------------------------------------ organisation data (Data tab)
+
+export type DataField =
+  | "date"
+  | "client"
+  | "campaign"
+  | "campaign_id"
+  | "platform"
+  | "spend"
+  | "impressions"
+  | "clicks"
+  | "conversions"
+  | "revenue";
+
+export interface DataSummary {
+  clients: number;
+  campaigns: number;
+  daily_rows: number;
+  date_from: string | null;
+  date_to: string | null;
+  updated_at: string | null;
+  total_spend: number;
+  can_edit: boolean;
+  can_delete: boolean;
+  assistant_reads_this_data: boolean;
+  platforms: { id: string; label: string }[];
+  fields: DataField[];
+  max_upload_bytes: number;
+}
+
+export interface DataClient {
+  client_id: string;
+  name: string;
+  campaigns?: number;
+}
+
+export interface DataCampaign {
+  campaign_id: string;
+  client_id: string;
+  name: string;
+  platform: string;
+  status: "active" | "paused" | "ended";
+  budget: number | null;
+  flight_start: string | null;
+  flight_end: string | null;
+}
+
+export interface DailyMetrics {
+  impressions: number;
+  clicks: number;
+  spend: number;
+  conversions: number;
+  revenue: number;
+}
+
+export interface DailyResult extends DailyMetrics {
+  day: string;
+}
+
+export interface ImportProblem {
+  row: number;
+  column: string;
+  value: string;
+  problem: string;
+}
+
+export interface ImportPreview {
+  import_id: string;
+  filename: string;
+  status: "preview" | "imported" | "discarded";
+  header: string[];
+  mapping: Record<DataField, string | null>;
+  unmapped_columns: string[];
+  missing_required: DataField[];
+  blocking: string | null;
+  needs: ("client" | "platform")[];
+  rows_in_file: number;
+  rows_ok: number;
+  rows_rejected: number;
+  rows_skipped: number;
+  daily_rows: number;
+  rows_combined: number;
+  date_from: string | null;
+  date_to: string | null;
+  totals: DailyMetrics;
+  campaigns: { client: string | null; campaign: string; platform: string | null; days: number; spend: number; new: boolean }[];
+  errors: ImportProblem[];
+  errors_total: number;
+  warnings: string[];
+  sample: ({ date: string; client: string | null; campaign: string; platform: string | null } & DailyMetrics)[];
+  imported?: {
+    daily_rows: number;
+    new_clients: number;
+    new_campaigns: number;
+    rows_rejected: number;
+    client_name: string | null;
+    platform: string | null;
+  };
+}
+
+export interface ImportHistoryItem {
+  import_id: string;
+  filename: string;
+  status: "preview" | "imported";
+  by: string | null;
+  created_at: string;
+  committed_at: string | null;
+  date_from: string | null;
+  date_to: string | null;
+  rows_ok: number | null;
+  rows_rejected: number | null;
+  imported: ImportPreview["imported"] | null;
+}

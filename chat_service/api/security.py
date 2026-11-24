@@ -31,11 +31,18 @@ _API_PREFIXES = ("/chat/", "/healthz", "/readyz", "/metrics", "/docs", "/redoc",
 
 class SecurityMiddleware:
     def __init__(
-        self, app, max_request_bytes: int, hsts: bool, docs_paths: tuple[str, ...] = (), web: bool = False
+        self,
+        app,
+        max_request_bytes: int,
+        hsts: bool,
+        docs_paths: tuple[str, ...] = (),
+        web: bool = False,
+        upload_paths: dict[str, int] | None = None,
     ) -> None:
         self.app = app
         self.web = web
         self.max_bytes = max_request_bytes
+        self.upload_paths = upload_paths or {}  # exact path → larger limit for POSTed files (e.g. data imports)
         self.hsts = hsts
         self.docs_paths = docs_paths
 
@@ -47,8 +54,11 @@ class SecurityMiddleware:
         rid = incoming if _SAFE_ID.match(incoming) else uuid.uuid4().hex
         token = request_id_var.set(rid)
 
+        max_bytes = self.max_bytes
+        if scope.get("method") == "POST" and scope.get("path") in self.upload_paths:
+            max_bytes = self.upload_paths[scope["path"]]
         declared = headers.get(b"content-length")
-        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
+        if declared is not None and declared.isdigit() and int(declared) > max_bytes:
             await self._too_large(send, rid)
             request_id_var.reset(token)
             return
@@ -60,7 +70,7 @@ class SecurityMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > max_bytes:
                     raise _TooLarge()
             return message
 

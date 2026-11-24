@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from sqlalchemy.ext.asyncio import AsyncEngine
+
 from chat_service.config import Settings
 from chat_service.tools.builtin.ad_copy import VALIDATE_AD_COPY
 from chat_service.tools.builtin.media_math import MEDIA_MATH
@@ -9,9 +11,15 @@ from chat_service.tools.product import HttpProductAPI, MockProductAPI, ProductAP
 from chat_service.tools.registry import ToolRegistry
 
 
-def default_product_api(settings: Settings) -> ProductAPI:
+def default_product_api(settings: Settings, db: AsyncEngine | None = None) -> ProductAPI:
     if settings.product_adapter == "mock":
         return MockProductAPI()
+    if settings.product_adapter == "store":
+        from chat_service.data.store import DataStore, StoreProductAPI  # local import: avoids an import cycle
+
+        if db is None:
+            raise RuntimeError("CHAT_PRODUCT_ADAPTER=store needs the database engine")
+        return StoreProductAPI(DataStore(db))
     return HttpProductAPI(settings.product_api_base_url)
 
 

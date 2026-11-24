@@ -21,6 +21,14 @@ import type {
   StreamEvent,
   Subscription,
   Wallet,
+  DailyMetrics,
+  DailyResult,
+  DataCampaign,
+  DataClient,
+  DataField,
+  DataSummary,
+  ImportHistoryItem,
+  ImportPreview,
 } from "../types";
 
 export class ApiError extends Error {
@@ -200,5 +208,90 @@ export class ChatApiClient {
   }
   updateBillingProfile(profile: BillingProfile) {
     return this.request("PUT", "/chat/billing/profile", profile);
+  }
+
+  // ---------------------------------------------------------------- organisation data (Data tab)
+
+  getDataSummary() {
+    return this.request<DataSummary>("GET", "/chat/data/summary");
+  }
+  listDataClients() {
+    return this.request<{ clients: DataClient[] }>("GET", "/chat/data/clients").then((r) => r.clients);
+  }
+  createDataClient(name: string) {
+    return this.request<DataClient>("POST", "/chat/data/clients", { name });
+  }
+  renameDataClient(clientId: string, name: string) {
+    return this.request<DataClient>("PATCH", `/chat/data/clients/${encodeURIComponent(clientId)}`, { name });
+  }
+  deleteDataClient(clientId: string) {
+    return this.request<{ campaigns: number; daily_rows: number }>("DELETE", `/chat/data/clients/${encodeURIComponent(clientId)}`);
+  }
+  listDataCampaigns() {
+    return this.request<{ campaigns: DataCampaign[] }>("GET", "/chat/data/campaigns").then((r) => r.campaigns);
+  }
+  createDataCampaign(campaign: Omit<DataCampaign, "campaign_id">) {
+    return this.request<DataCampaign>("POST", "/chat/data/campaigns", campaign);
+  }
+  updateDataCampaign(campaignId: string, changes: Partial<Omit<DataCampaign, "campaign_id">>) {
+    return this.request<DataCampaign>("PATCH", `/chat/data/campaigns/${encodeURIComponent(campaignId)}`, changes);
+  }
+  deleteDataCampaign(campaignId: string) {
+    return this.request<{ daily_rows: number }>("DELETE", `/chat/data/campaigns/${encodeURIComponent(campaignId)}`);
+  }
+  listDailyResults(campaignId: string) {
+    return this.request<{ campaign: DataCampaign; days: DailyResult[] }>(
+      "GET",
+      `/chat/data/campaigns/${encodeURIComponent(campaignId)}/daily`,
+    );
+  }
+  saveDailyResult(campaignId: string, day: string, metrics: DailyMetrics) {
+    return this.request<DailyResult>("PUT", `/chat/data/campaigns/${encodeURIComponent(campaignId)}/daily/${day}`, metrics);
+  }
+  deleteDailyResult(campaignId: string, day: string) {
+    return this.request("DELETE", `/chat/data/campaigns/${encodeURIComponent(campaignId)}/daily/${day}`);
+  }
+  /** Upload a .csv or .xlsx export. Returns the checked preview; nothing is saved until commitImport. */
+  async uploadImport(file: Blob, filename: string): Promise<ImportPreview> {
+    const headers: Record<string, string> = {
+      ...(await this.getHeaders()),
+      "Content-Type": "application/octet-stream",
+    };
+    const resp = await this.fetchImpl(`${this.baseUrl}/chat/data/imports?filename=${encodeURIComponent(filename)}`, {
+      method: "POST",
+      headers,
+      body: file,
+    });
+    if (!resp.ok) {
+      let detail: unknown = resp.status === 413 ? "The file is too large." : resp.statusText;
+      try {
+        detail = (await resp.json()).detail ?? detail;
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new ApiError(resp.status, detail);
+    }
+    return resp.json() as Promise<ImportPreview>;
+  }
+  remapImport(importId: string, mapping: Partial<Record<DataField, string | null>>) {
+    return this.request<ImportPreview>("PUT", `/chat/data/imports/${importId}/mapping`, { mapping });
+  }
+  commitImport(importId: string, fill: { client_name?: string; platform?: string }) {
+    return this.request<ImportPreview>("POST", `/chat/data/imports/${importId}/commit`, fill);
+  }
+  discardImport(importId: string) {
+    return this.request("DELETE", `/chat/data/imports/${importId}`);
+  }
+  listImports() {
+    return this.request<{ imports: ImportHistoryItem[] }>("GET", "/chat/data/imports").then((r) => r.imports);
+  }
+  loadSampleData() {
+    return this.request<{ clients: number; campaigns: number; daily_rows: number }>("POST", "/chat/data/sample");
+  }
+  deleteAllData() {
+    return this.request<{ clients: number; campaigns: number; daily_rows: number }>("DELETE", "/chat/data/all");
+  }
+  importTemplateCsv() {
+    return this.request<string>("GET", "/chat/data/template.csv");
   }
 }

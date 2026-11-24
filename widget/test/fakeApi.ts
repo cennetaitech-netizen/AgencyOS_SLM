@@ -28,7 +28,15 @@ export function fakeApi(routes: Record<string, unknown>) {
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.replace("http://api", "");
     const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    const raw = init?.body;
+    let body: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        body = raw; // e.g. an uploaded CSV
+      }
+    }
     calls.push({ method, path, body, headers: (init?.headers ?? {}) as Record<string, string> });
     const key = `${method} ${path}`;
     const match = Object.keys(routes).find((k) => k === key || (k.endsWith("*") && key.startsWith(k.slice(0, -1))));

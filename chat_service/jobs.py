@@ -70,7 +70,7 @@ async def main(once: bool, interval_seconds: int) -> None:
     engine = create_engine(settings.database_url)
     wallet = WalletService(engine, settings)
     conversations = ConversationStore(engine)
-    actions = ActionService(engine, settings, default_product_api(settings))
+    actions = ActionService(engine, settings, default_product_api(settings, engine))
     subscriptions = SubscriptionService(engine, settings, wallet, InvoiceService(engine, settings))
     rollout = RolloutStore(engine, settings.model_name)
     try:

@@ -5,6 +5,7 @@ export { SSEParser, readSSE } from "./api/sse";
 export { AssistantPanel, DEFAULT_STARTERS, type AssistantPanelProps } from "./components/AssistantPanel";
 export { AdminPage, type AdminPageProps } from "./components/AdminPage";
 export { BillingPage, type BillingPageProps } from "./components/BillingPage";
+export { DataPage, type DataPageProps } from "./components/DataPage";
 export { FEEDBACK_REASONS } from "./components/MessageView";
 export { useChat } from "./hooks/useChat";
 export type * from "./types";

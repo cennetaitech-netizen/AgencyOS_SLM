@@ -13,5 +13,8 @@ services:
       CHAT_MODEL_API_KEY: ${CHAT_MODEL_API_KEY:-}
       CHAT_PAYMENT_PROVIDER: manual
       CHAT_GLOBAL_DAILY_HOST_TOKEN_CEILING: "5000000"
+      # Each organisation's own data (Data tab: imports, manual entry, or "Load sample data").
+      # Set CHAT_PRODUCT_ADAPTER=mock in .env.testsite for the old shared sample data instead.
+      CHAT_PRODUCT_ADAPTER: ${CHAT_PRODUCT_ADAPTER:-store}
   jobs:
     environment: *site

@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -464,4 +465,85 @@ chat_audit_log = Table(
     Column("target_org_id", UUID(as_uuid=True), nullable=True, index=True),
     Column("details", JSONB, nullable=True),
     Column("request_id", String(64), nullable=True),
+)
+
+
+# --------------------------------------------------------------------------- organisation data store
+# Each organisation's own clients, campaigns and daily results, entered by hand or imported from files
+# (chat_service/data/). Used by the "store" product adapter, so the chat reads them through the same tools
+# as the product API. Every row is keyed by org_id; nothing is shared between organisations.
+
+data_clients = Table(
+    "data_clients",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("client_id", String(64), primary_key=True),
+    Column("name", String(200), nullable=False),
+    _ts("created_at"),
+    _ts("updated_at"),
+)
+
+data_campaigns = Table(
+    "data_campaigns",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("campaign_id", String(64), primary_key=True),
+    Column("client_id", String(64), nullable=False),
+    Column("name", String(200), nullable=False),
+    Column("platform", String(32), nullable=False),
+    Column("status", String(16), nullable=False, server_default="active"),
+    Column("budget", Numeric(18, 2), nullable=True),
+    Column("flight_start", Date, nullable=True),
+    Column("flight_end", Date, nullable=True),
+    _ts("created_at"),
+    _ts("updated_at"),
+    CheckConstraint("status IN ('active','paused','ended')", name="status_valid"),
+    CheckConstraint("budget IS NULL OR budget >= 0", name="budget_nonneg"),
+    Index("ix_data_campaigns_org_client", "org_id", "client_id"),
+)
+
+data_daily = Table(
+    "data_daily",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("campaign_id", String(64), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("impressions", BigInteger, nullable=False, server_default="0"),
+    Column("clicks", BigInteger, nullable=False, server_default="0"),
+    Column("spend", Numeric(18, 2), nullable=False, server_default="0"),
+    Column("conversions", Numeric(18, 2), nullable=False, server_default="0"),
+    Column("revenue", Numeric(18, 2), nullable=False, server_default="0"),
+    Column("import_id", UUID(as_uuid=True), nullable=True),  # the import that last wrote this row, if any
+    _ts("updated_at"),
+    CheckConstraint(
+        "impressions >= 0 AND clicks >= 0 AND spend >= 0 AND conversions >= 0 AND revenue >= 0",
+        name="metrics_nonneg",
+    ),
+    Index("ix_data_daily_org_day", "org_id", "day"),
+)
+
+data_imports = Table(
+    "data_imports",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("org_id", UUID(as_uuid=True), nullable=False, index=True),
+    Column("user_id", UUID(as_uuid=True), nullable=False),
+    Column("user_name", String(120), nullable=True),
+    Column("filename", String(255), nullable=False),
+    Column("status", String(16), nullable=False, server_default="preview"),
+    Column("raw", JSONB, nullable=True),  # the parsed file ({header, rows, sheet}); cleared after import
+    Column("mapping", JSONB, nullable=True),
+    Column("summary", JSONB, nullable=True),  # last check report, or the import result
+    _ts("created_at"),
+    _ts("committed_at", nullable=True, default_now=False),
+    CheckConstraint("status IN ('preview','imported','discarded')", name="status_valid"),
+)
+
+data_write_log = Table(
+    "data_write_log",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("idempotency_key", String(128), primary_key=True),
+    Column("result", JSONB, nullable=False),
+    _ts("created_at"),
 )
