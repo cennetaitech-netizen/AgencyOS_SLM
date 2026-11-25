@@ -103,6 +103,8 @@ describe("DataPage import", () => {
     });
     render(<DataPage client={client} />);
     expect(await screen.findByText(/can view this data but not import/)).toBeInTheDocument();
+    // One of each reads "1 client", "1 campaign", not "1 clients".
+    expect(screen.getByLabelText("Data summary")).toHaveTextContent(/^1 client\s*1 campaign\s*0 days of results$/);
     await userEvent.setup().click(screen.getByRole("tab", { name: "Clients & campaigns" }));
     expect(await screen.findByText("Diwali Search")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add campaign" })).toBeNull();

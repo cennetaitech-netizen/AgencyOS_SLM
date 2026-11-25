@@ -40,6 +40,9 @@ const day = (iso: string | null | undefined) =>
   iso ? new Date(iso.length === 10 ? iso + "T00:00:00" : iso).toLocaleDateString(undefined, { dateStyle: "medium" }) : "–";
 const errorText = (e: unknown, fallback: string) =>
   e instanceof ApiError && typeof e.detail === "string" ? e.detail : fallback;
+/** "client" or "clients" for a count: 1 client, 0 clients, 3 clients. */
+const word = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
+const count = (n: number, one: string, many?: string) => `${num(n, 0)} ${word(n, one, many)}`;
 
 function download(name: string, text: string, type = "text/csv") {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -70,7 +73,7 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
     setError(null);
     try {
       const r = await client.loadSampleData();
-      setNotice(`Loaded sample data: ${r.clients} clients, ${r.campaigns} campaigns, ${num(r.daily_rows, 0)} days of results.`);
+      setNotice(`Loaded sample data: ${count(r.clients, "client")}, ${count(r.campaigns, "campaign")}, ${count(r.daily_rows, "day")} of results.`);
       refresh();
     } catch (e) {
       setError(errorText(e, "Couldn't load the sample data."));
@@ -81,7 +84,7 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
     if (!window.confirm("Delete all clients, campaigns and results for your organisation? This can't be undone.")) return;
     try {
       const r = await client.deleteAllData();
-      setNotice(`Deleted ${r.clients} clients, ${r.campaigns} campaigns and ${num(r.daily_rows, 0)} days of results.`);
+      setNotice(`Deleted ${count(r.clients, "client")}, ${count(r.campaigns, "campaign")} and ${count(r.daily_rows, "day")} of results.`);
       refresh();
     } catch (e) {
       setError(errorText(e, "Couldn't delete the data."));
@@ -105,9 +108,9 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
       )}
       {summary && (
         <p className="aos-data-stats" aria-label="Data summary">
-          <span><strong>{summary.clients}</strong> clients</span>
-          <span><strong>{summary.campaigns}</strong> campaigns</span>
-          <span><strong>{num(summary.daily_rows, 0)}</strong> days of results</span>
+          <span><strong>{num(summary.clients, 0)}</strong> {word(summary.clients, "client")}</span>
+          <span><strong>{num(summary.campaigns, 0)}</strong> {word(summary.campaigns, "campaign")}</span>
+          <span><strong>{num(summary.daily_rows, 0)}</strong> {word(summary.daily_rows, "day")} of results</span>
           {summary.date_from && (
             <span>
               {day(summary.date_from)} – {day(summary.date_to)}
@@ -275,7 +278,7 @@ function ImportPanel({
       <section aria-live="polite">
         <h3>Imported {preview.filename}</h3>
         <p className="aos-ok">
-          Saved {num(r.daily_rows, 0)} days of results
+          Saved {count(r.daily_rows, "day")} of results
           {r.new_campaigns ? `, with ${r.new_campaigns} new campaign${r.new_campaigns === 1 ? "" : "s"}` : ""}
           {r.new_clients ? ` and ${r.new_clients} new client${r.new_clients === 1 ? "" : "s"}` : ""}.
           {r.rows_rejected ? ` ${r.rows_rejected} row${r.rows_rejected === 1 ? " was" : "s were"} skipped because of errors.` : ""}
@@ -348,9 +351,9 @@ function ImportPanel({
         </p>
       )}
       <p className="aos-data-stats">
-        <span><strong>{num(p.rows_ok, 0)}</strong> rows ready</span>
+        <span><strong>{num(p.rows_ok, 0)}</strong> {word(p.rows_ok, "row")} ready</span>
         {p.rows_rejected > 0 && <span className="aos-warn-text"><strong>{num(p.rows_rejected, 0)}</strong> with errors (skipped)</span>}
-        {p.rows_skipped > 0 && <span className="aos-muted">{p.rows_skipped} total or blank rows ignored</span>}
+        {p.rows_skipped > 0 && <span className="aos-muted">{count(p.rows_skipped, "total or blank row")} ignored</span>}
         {p.date_from && (
           <span>
             {day(p.date_from)} – {day(p.date_to)}
@@ -510,7 +513,9 @@ function ImportPanel({
 
       {p.sample.length > 0 && (
         <details>
-          <summary>First {p.sample.length} rows as they will be saved</summary>
+          <summary>
+            First {count(p.sample.length, "row")} as they will be saved
+          </summary>
           <div className="aos-table-wrap">
             <table className="aos-table">
               <thead>
@@ -674,7 +679,7 @@ function CampaignsPanel({
             {clients.map((c) => (
               <li key={c.client_id}>
                 <span>
-                  {c.name} <span className="aos-muted">· {c.campaigns ?? 0} campaigns</span>
+                  {c.name} <span className="aos-muted">· {count(c.campaigns ?? 0, "campaign")}</span>
                 </span>
                 {edit && (
                   <button
@@ -1081,7 +1086,7 @@ function HistoryPanel({ client, version }: { client: ChatApiClient; version: num
               <td>{i.date_from ? `${day(i.date_from)} – ${day(i.date_to)}` : "–"}</td>
               <td>
                 {i.status === "imported" && i.imported
-                  ? `${num(i.imported.daily_rows, 0)} rows saved${i.imported.rows_rejected ? `, ${i.imported.rows_rejected} skipped` : ""}`
+                  ? `${count(i.imported.daily_rows, "row")} saved${i.imported.rows_rejected ? `, ${i.imported.rows_rejected} skipped` : ""}`
                   : "Not imported (preview only)"}
               </td>
             </tr>

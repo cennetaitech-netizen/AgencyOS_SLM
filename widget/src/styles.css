@@ -95,6 +95,11 @@
 .aos-md ul, .aos-md ol { margin: 0 0 8px; padding-left: 20px; }
 .aos-table-wrap { overflow-x: auto; margin: 8px 0; }
 .aos-md table, .aos-table { border-collapse: collapse; font-size: 13px; }
+/* The bubble breaks long words anywhere; in a table that squashes columns to one character, so tables keep
+   whole words and the wrap scrolls sideways instead. Figures never break. */
+.aos-md table { overflow-wrap: normal; }
+.aos-md td { white-space: nowrap; }
+.aos-md td:first-child { white-space: normal; min-width: 8em; }
 .aos-md th, .aos-md td, .aos-table th, .aos-table td { border: 1px solid var(--aos-border); padding: 4px 8px; text-align: left; }
 .aos-md code { background: var(--aos-bg); padding: 1px 4px; border-radius: 4px; }
 
