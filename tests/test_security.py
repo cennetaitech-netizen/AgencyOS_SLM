@@ -19,7 +19,20 @@ from chat_service.db.schema import chat_token_packs
 from chat_service.llm.fake import FakeModelClient, FakeTurn
 from chat_service.tools.product import MockProductAPI
 
-PUBLIC = {("GET", "/healthz"), ("GET", "/readyz"), ("GET", "/metrics"), ("POST", "/chat/billing/webhook")}
+PUBLIC = {
+    ("GET", "/healthz"),
+    ("GET", "/readyz"),
+    ("GET", "/metrics"),
+    ("POST", "/chat/billing/webhook"),
+    # Signing in (CHAT_AUTH_PROVIDER=accounts): these are how a session starts or ends.
+    ("GET", "/auth/options"),
+    ("GET", "/auth/sso/start"),
+    ("GET", "/auth/sso/callback"),
+    ("POST", "/auth/login"),
+    ("POST", "/auth/logout"),
+    ("GET", "/dev-idp/authorize"),  # the pretend SSO provider: 404 unless CHAT_DEV_IDP in dev/test
+    ("POST", "/dev-idp/authorize"),
+}
 
 
 def who(org, roles="planner", user=None):

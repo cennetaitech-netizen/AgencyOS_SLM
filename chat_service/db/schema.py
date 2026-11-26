@@ -562,3 +562,118 @@ data_dashboards = Table(
     _ts("created_at"),
     _ts("updated_at"),
 )
+
+
+# --------------------------------------------------------------------- user accounts (CHAT_AUTH_PROVIDER=accounts)
+
+auth_orgs = Table(
+    "auth_orgs",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("name", String(120), nullable=False),
+    Column("join_code", String(16), nullable=False),  # shared by the agency's admin so people can ask to join
+    Column("status", String(16), nullable=False, server_default="active"),
+    _ts("created_at"),
+    UniqueConstraint("join_code"),
+    CheckConstraint("status IN ('active','suspended')", name="status_valid"),
+)
+
+auth_users = Table(
+    "auth_users",
+    metadata,
+    Column("user_id", UUID(as_uuid=True), primary_key=True),
+    Column("email", String(254), nullable=False),  # stored lower-case
+    Column("name", String(120), nullable=False),
+    Column("password_hash", String(255), nullable=True),  # scrypt; NULL = SSO only
+    Column("password_allowed", Boolean, nullable=False, server_default="false"),  # may sign in with a password
+    Column("must_change_password", Boolean, nullable=False, server_default="false"),  # set by an admin
+    Column("is_staff", Boolean, nullable=False, server_default="false"),  # AgencyOS platform staff
+    Column("status", String(16), nullable=False, server_default="active"),
+    Column("failed_logins", Integer, nullable=False, server_default="0"),
+    _ts("locked_until", nullable=True, default_now=False),
+    _ts("last_login_at", nullable=True, default_now=False),
+    _ts("created_at"),
+    UniqueConstraint("email"),
+    CheckConstraint("status IN ('active','disabled')", name="status_valid"),
+)
+
+auth_identities = Table(
+    "auth_identities",
+    metadata,
+    Column("issuer", String(255), primary_key=True),  # the SSO provider
+    Column("subject", String(255), primary_key=True),  # the person's ID at that provider
+    Column("user_id", UUID(as_uuid=True), ForeignKey("auth_users.user_id", ondelete="CASCADE"), nullable=False),
+    Column("email", String(254), nullable=True),
+    _ts("created_at"),
+    _ts("last_used_at", nullable=True, default_now=False),
+    Index("ix_auth_identities_user", "user_id"),
+)
+
+auth_memberships = Table(
+    "auth_memberships",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), ForeignKey("auth_orgs.org_id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", UUID(as_uuid=True), ForeignKey("auth_users.user_id", ondelete="CASCADE"), primary_key=True),
+    Column("role", String(16), nullable=False, server_default="member"),
+    Column("status", String(16), nullable=False),  # pending = asked for access, waiting for an admin
+    Column("client_ids", JSONB, nullable=True),  # NULL = every client; a list = only those clients
+    Column("request_note", String(500), nullable=True),
+    _ts("requested_at", nullable=True, default_now=False),
+    Column("decided_by", UUID(as_uuid=True), nullable=True),
+    _ts("decided_at", nullable=True, default_now=False),
+    _ts("created_at"),
+    CheckConstraint("role IN ('member','planner','org_admin')", name="role_valid"),
+    CheckConstraint("status IN ('pending','active','rejected','removed')", name="status_valid"),
+    Index("ix_auth_memberships_user", "user_id"),
+)
+
+auth_domains = Table(
+    "auth_domains",
+    metadata,
+    Column("domain", String(253), primary_key=True),
+    Column("org_id", UUID(as_uuid=True), ForeignKey("auth_orgs.org_id", ondelete="CASCADE"), nullable=False),
+    Column("verified", Boolean, nullable=False, server_default="false"),  # only staff can verify, for now
+    Column("verified_by", UUID(as_uuid=True), nullable=True),
+    _ts("created_at"),
+    Index("ix_auth_domains_org", "org_id"),
+)
+
+auth_sso = Table(
+    "auth_sso",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), ForeignKey("auth_orgs.org_id", ondelete="CASCADE"), primary_key=True),
+    Column("provider", String(16), nullable=False),  # google | microsoft | oidc (Okta etc.) | saml (later)
+    Column("issuer", String(255), nullable=True),
+    Column("client_id", String(255), nullable=True),
+    Column("client_secret", JSONB, nullable=True),  # encrypted with CHAT_DATA_ENCRYPTION_KEYS
+    Column("tenant_id", String(64), nullable=True),  # Microsoft Entra: the agency's tenant
+    Column("enforce", Boolean, nullable=False, server_default="false"),  # domain users must use SSO
+    Column("enabled", Boolean, nullable=False, server_default="true"),
+    _ts("updated_at"),
+    CheckConstraint("provider IN ('google','microsoft','oidc','saml')", name="provider_valid"),
+)
+
+auth_sessions = Table(
+    "auth_sessions",
+    metadata,
+    Column("token_hash", String(64), primary_key=True),  # sha256 of the cookie value; the value itself isn't kept
+    Column("user_id", UUID(as_uuid=True), ForeignKey("auth_users.user_id", ondelete="CASCADE"), nullable=False),
+    Column("method", String(16), nullable=False),  # password | sso
+    _ts("created_at"),
+    _ts("expires_at", default_now=False),
+    _ts("last_seen_at"),
+    Column("ip", String(64), nullable=True),
+    Column("user_agent", String(255), nullable=True),
+    Index("ix_auth_sessions_user", "user_id"),
+)
+
+auth_login_states = Table(
+    "auth_login_states",
+    metadata,
+    Column("state", String(64), primary_key=True),  # one SSO sign-in in progress
+    Column("connection", String(64), nullable=False),
+    Column("nonce", String(64), nullable=False),
+    Column("code_verifier", String(128), nullable=False),
+    Column("return_to", String(255), nullable=True),
+    _ts("expires_at", default_now=False),
+)

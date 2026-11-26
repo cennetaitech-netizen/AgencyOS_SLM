@@ -416,3 +416,72 @@ export interface DashboardSummary {
   tiles: number;
   updated_at: string;
 }
+
+// ------------------------------------------------------------------ user accounts (CHAT_AUTH_PROVIDER=accounts)
+
+export type MemberRole = "member" | "planner" | "org_admin";
+
+export interface SignInOptions {
+  providers: { connection: string; label: string }[];
+  password: boolean;
+  agency_sso: { connection: string; label: string } | null;
+}
+
+export interface Membership {
+  org_id: string;
+  name: string;
+  role: MemberRole;
+  status: "active" | "pending" | "rejected";
+  requested_at: string | null;
+  decided_at: string | null;
+}
+
+export interface AccountMe {
+  user: { user_id: string; email: string; name: string; is_staff: boolean; must_change_password: boolean; has_password: boolean };
+  sso: boolean;
+  memberships: Membership[];
+  suggested: { org_id: string; name: string }[];
+  agencies: AgencySummary[] | null;
+}
+
+export interface AgencySummary {
+  org_id: string;
+  name: string;
+  status: string;
+  members: number;
+}
+
+export interface TeamMember {
+  user_id: string;
+  email: string;
+  name: string;
+  role: MemberRole;
+  status: "active" | "pending";
+  request_note: string | null;
+  requested_at: string | null;
+  last_login_at: string | null;
+  sign_in: ("sso" | "password")[];
+  disabled: boolean;
+  can_reset_password: boolean;
+}
+
+export interface SSOSettings {
+  provider: "google" | "microsoft" | "oidc" | "saml";
+  issuer: string | null;
+  client_id: string | null;
+  tenant_id: string | null;
+  enforce: boolean;
+  enabled: boolean;
+  has_secret: boolean;
+}
+
+export interface TeamAccount {
+  org_id: string;
+  name: string;
+  join_code: string;
+  status: string;
+  domains: { domain: string; verified: boolean }[];
+  sso: SSOSettings | null;
+  redirect_uri: string;
+  platform: { google: boolean; microsoft: boolean };
+}

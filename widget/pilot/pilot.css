@@ -86,3 +86,6 @@ body { background: var(--p-bg); color: var(--p-text); font: 14px/1.5 system-ui, 
   .pilot-form { grid-template-columns: 1fr; }
   .pilot-card { padding: 16px; }
 }
+.pilot-standalone { padding: 16px; }
+.pilot-center { text-align: center; }
+.pilot-user select { font: inherit; padding: 4px 6px; max-width: 180px; }

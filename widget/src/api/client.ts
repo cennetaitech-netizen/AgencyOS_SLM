@@ -36,6 +36,12 @@ import type {
   DashboardSummary,
   RangeSpec,
   Tile,
+  AccountMe,
+  AgencySummary,
+  MemberRole,
+  SignInOptions,
+  TeamAccount,
+  TeamMember,
 } from "../types";
 
 export class ApiError extends Error {
@@ -326,5 +332,85 @@ export class ChatApiClient {
   }
   deleteDashboard(dashboardId: string) {
     return this.request("DELETE", `/chat/dashboards/${dashboardId}`);
+  }
+
+  // ---------------------------------------------------------------- user accounts (CHAT_AUTH_PROVIDER=accounts)
+
+  /** How someone can sign in (404 when the server uses another sign-in, e.g. invite links). */
+  signInOptions(email?: string) {
+    return this.request<SignInOptions>("GET", `/auth/options${email ? `?email=${encodeURIComponent(email)}` : ""}`);
+  }
+  /** Where to send the browser to sign in with an SSO connection. */
+  ssoStartUrl(connection: string, returnTo = "/", loginHint?: string) {
+    const q = new URLSearchParams({ connection, return_to: returnTo });
+    if (loginHint) q.set("login_hint", loginHint);
+    return `${this.baseUrl}/auth/sso/start?${q}`;
+  }
+  login(email: string, password: string) {
+    return this.request<{ must_change_password: boolean }>("POST", "/auth/login", { email, password });
+  }
+  logout() {
+    return this.request("POST", "/auth/logout");
+  }
+  accountMe() {
+    return this.request<AccountMe>("GET", "/auth/me");
+  }
+  changePassword(newPassword: string, current?: string) {
+    return this.request("POST", "/auth/password", { new: newPassword, current: current ?? null });
+  }
+  requestAccess(req: { join_code?: string; org_id?: string; note?: string }) {
+    return this.request<{ org_id: string; name: string; status: string }>("POST", "/auth/requests", req);
+  }
+  cancelAccessRequest(orgId: string) {
+    return this.request("DELETE", `/auth/requests/${orgId}`);
+  }
+  teamMembers() {
+    return this.request<{ members: TeamMember[]; roles: Record<MemberRole, string> }>("GET", "/chat/team/members");
+  }
+  addTeamMember(m: { email: string; name?: string; role: MemberRole; password?: string; generate_password?: boolean }) {
+    return this.request<{ user_id: string; email: string; role: MemberRole; temporary_password?: string }>("POST", "/chat/team/members", m);
+  }
+  approveMember(userId: string, role: MemberRole) {
+    return this.request("POST", `/chat/team/members/${userId}/approve`, { role });
+  }
+  rejectMember(userId: string) {
+    return this.request("POST", `/chat/team/members/${userId}/reject`);
+  }
+  setMemberRole(userId: string, role: MemberRole) {
+    return this.request("PATCH", `/chat/team/members/${userId}`, { role });
+  }
+  removeMember(userId: string) {
+    return this.request("DELETE", `/chat/team/members/${userId}`);
+  }
+  resetMemberPassword(userId: string) {
+    return this.request<{ temporary_password?: string }>("POST", `/chat/team/members/${userId}/password`, { generate_password: true });
+  }
+  teamAccount() {
+    return this.request<TeamAccount>("GET", "/chat/team/account");
+  }
+  rotateJoinCode() {
+    return this.request<{ join_code: string }>("POST", "/chat/team/account/join-code");
+  }
+  addTeamDomain(domain: string) {
+    return this.request<{ domain: string; verified: boolean }>("POST", "/chat/team/account/domains", { domain });
+  }
+  removeTeamDomain(domain: string) {
+    return this.request("DELETE", `/chat/team/account/domains/${encodeURIComponent(domain)}`);
+  }
+  saveSso(sso: { provider: string; issuer?: string; client_id?: string; client_secret?: string; tenant_id?: string; enforce: boolean; enabled: boolean }) {
+    return this.request<TeamAccount["sso"]>("PUT", "/chat/team/account/sso", sso);
+  }
+  listAgencies() {
+    return this.request<{ agencies: AgencySummary[] }>("GET", "/chat/admin/agencies").then((r) => r.agencies);
+  }
+  createAgency(a: { name: string; admin_email?: string; admin_name?: string }) {
+    return this.request<{ org_id: string; name: string; join_code: string; admin?: { email: string }; temporary_password?: string }>(
+      "POST",
+      "/chat/admin/agencies",
+      a,
+    );
+  }
+  verifyDomain(domain: string) {
+    return this.request("POST", `/chat/admin/domains/${encodeURIComponent(domain)}/verify`);
   }
 }
