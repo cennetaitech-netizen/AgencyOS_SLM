@@ -14,6 +14,8 @@ export interface StoredMessage {
   content: string;
   tokens_charged: number | null;
   created_at: string;
+  /** Charts shown with the answer (assistant messages). */
+  attachments?: ({ type: "chart" } & ChartData)[];
 }
 
 export interface Bucket {
@@ -108,6 +110,7 @@ export type StreamEvent =
   | { event: "action.proposed"; data: ActionProposal }
   | { event: "action.executed"; data: ActionView }
   | { event: "message.end"; data: MessageEnd }
+  | { event: "chart"; data: ChartData }
   | { event: "heartbeat"; data: Record<string, never> }
   | { event: "error"; data: ChatError };
 
@@ -329,4 +332,87 @@ export interface ImportHistoryItem {
   rows_ok: number | null;
   rows_rejected: number | null;
   imported: ImportPreview["imported"] | null;
+}
+
+// ------------------------------------------------------------------ charts and dashboards
+
+export type ChartMetric = "spend" | "impressions" | "clicks" | "conversions" | "revenue" | "ctr_pct" | "cpc" | "cpm" | "cpa" | "roas";
+export type ChartKind = "number" | "line" | "bar" | "table";
+export type ChartGroup = "auto" | "day" | "week" | "month" | "campaign" | "client" | "platform";
+export type RangePreset = "last_7_days" | "last_30_days" | "last_90_days" | "this_month" | "last_month" | "all" | "custom";
+
+/** What to chart (the date range is separate: a dashboard's range applies to all its tiles). */
+export interface ChartSpec {
+  kind: ChartKind;
+  metric?: ChartMetric;
+  group?: ChartGroup;
+  split_by?: "platform";
+  client_id?: string;
+  campaign_id?: string;
+  platform?: string;
+  title?: string;
+}
+
+export interface Tile extends ChartSpec {
+  id: string;
+}
+
+export interface RangeSpec {
+  preset: RangePreset;
+  date_from?: string | null;
+  date_to?: string | null;
+}
+
+export interface ChartData {
+  kind: ChartKind;
+  title: string;
+  metric: ChartMetric;
+  metric_label: string;
+  unit: "money" | "count" | "percent" | "ratio";
+  currency: string;
+  date_from: string;
+  date_to: string;
+  range_label: string | null;
+  scope: string | null;
+  data_as_of: string | null;
+  spec: ChartSpec;
+  note?: string;
+  // number
+  value?: number | null;
+  previous?: number | null;
+  previous_from?: string;
+  previous_to?: string;
+  change_pct?: number | null;
+  up_is_good?: boolean | null;
+  // line
+  grain?: "day" | "week" | "month";
+  x?: string[];
+  series?: { key: string; name: string; values: (number | null)[] }[];
+  // bar
+  bars?: { key: string; name: string; value: number | null; other?: boolean }[];
+  // table
+  columns?: ChartMetric[];
+  rows?: ({ key: string; name: string } & Partial<Record<ChartMetric, number | null>>)[];
+  totals?: Partial<Record<ChartMetric, number | null>>;
+  rows_truncated?: boolean;
+}
+
+export interface DashboardFilters {
+  range: RangeSpec;
+  client_id: string | null;
+}
+
+export interface Dashboard {
+  dashboard_id: string;
+  name: string;
+  filters: DashboardFilters;
+  tiles: Tile[];
+  updated_at: string;
+}
+
+export interface DashboardSummary {
+  dashboard_id: string;
+  name: string;
+  tiles: number;
+  updated_at: string;
 }

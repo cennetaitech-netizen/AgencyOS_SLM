@@ -49,6 +49,7 @@ class Tool:
     reversible: bool = False
     preview_tool: str | None = None
     undo_tool: str | None = None
+    emits: str | None = None  # the engine also sends the result to the widget as this event (e.g. "chart")
 
     def schema(self) -> dict[str, Any]:
         """What the model sees. Validation-only keywords are left out (arguments are still validated against

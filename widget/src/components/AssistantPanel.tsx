@@ -146,6 +146,7 @@ export function AssistantPanel({
                   it.messageId && void chat.rate(it.id, it.messageId, rating, reason, comment)
                 }
                 onAction={(it, actionId, op) => void chat.runAction(it.id, actionId, op)}
+                client={client}
               />
             ))
           )}

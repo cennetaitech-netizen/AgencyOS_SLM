@@ -63,25 +63,39 @@ class FieldCipher:
         return {"_enc": _TAG, "v": self._f.rotate(value["v"].encode()).decode()}
 
 
-async def rotate_tool_results(engine: AsyncEngine, cipher: FieldCipher, batch: int = 500) -> int:
-    """Re-encrypt every stored tool result with the current (first) key. Safe to re-run."""
-    from chat_service.db.schema import chat_tool_calls as tc
-
+async def _rotate_column(engine: AsyncEngine, cipher: FieldCipher, table: Any, column: str, batch: int) -> int:
     if not cipher.enabled:
         raise RuntimeError("set CHAT_DATA_ENCRYPTION_KEYS first")
+    col = table.c[column]
     done, last_id = 0, None
     while True:
-        q = select(tc.c.id, tc.c.result).where(tc.c.result.is_not(None)).order_by(tc.c.id).limit(batch)
+        q = select(table.c.id, col).where(col.is_not(None)).order_by(table.c.id).limit(batch)
         if last_id is not None:
-            q = q.where(tc.c.id > last_id)
+            q = q.where(table.c.id > last_id)
         async with engine.begin() as conn:
             rows = (await conn.execute(q)).all()
             for row in rows:
-                await conn.execute(update(tc).where(tc.c.id == row.id).values(result=cipher.rotate_json(row.result)))
+                await conn.execute(
+                    update(table).where(table.c.id == row.id).values({column: cipher.rotate_json(row[1])})
+                )
         if not rows:
             return done
         done += len(rows)
         last_id = rows[-1].id
+
+
+async def rotate_tool_results(engine: AsyncEngine, cipher: FieldCipher, batch: int = 500) -> int:
+    """Re-encrypt every stored tool result with the current (first) key. Safe to re-run."""
+    from chat_service.db.schema import chat_tool_calls
+
+    return await _rotate_column(engine, cipher, chat_tool_calls, "result", batch)
+
+
+async def rotate_message_attachments(engine: AsyncEngine, cipher: FieldCipher, batch: int = 500) -> int:
+    """Re-encrypt the charts saved with chat answers with the current (first) key. Safe to re-run."""
+    from chat_service.db.schema import chat_messages
+
+    return await _rotate_column(engine, cipher, chat_messages, "attachments", batch)
 
 
 def main() -> None:
@@ -99,7 +113,9 @@ def main() -> None:
     async def go():
         engine = create_engine(settings.database_url)
         try:
-            print(f"re-encrypted {await rotate_tool_results(engine, FieldCipher(settings.data_encryption_keys))} rows")
+            cipher = FieldCipher(settings.data_encryption_keys)
+            print(f"re-encrypted {await rotate_tool_results(engine, cipher)} tool results")
+            print(f"re-encrypted {await rotate_message_attachments(engine, cipher)} saved charts")
         finally:
             await engine.dispose()
 

@@ -137,6 +137,7 @@ class ConversationStore:
         prompt_version: str | None = None,
         model_name: str | None = None,
         flags: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> uuid.UUID:
         mid = message_id or uuid.uuid4()
         async with self.engine.begin() as conn:
@@ -150,6 +151,7 @@ class ConversationStore:
                     prompt_version=prompt_version,
                     model_name=model_name,
                     flags=flags,
+                    attachments=self.cipher.encrypt_json(attachments) if attachments else None,
                 )
             )
             values: dict[str, Any] = {"updated_at": func.now()}
@@ -209,7 +211,10 @@ class ConversationStore:
                     .order_by(chat_messages.c.created_at, chat_messages.c.id)
                 )
             ).all()
-        return [dict(r._mapping) for r in rows]
+        out = [dict(r._mapping) for r in rows]
+        for m in out:
+            m["attachments"] = self.cipher.decrypt_json(m["attachments"]) if m.get("attachments") else []
+        return out
 
     async def message_owner(self, message_id: uuid.UUID):
         async with self.engine.connect() as conn:

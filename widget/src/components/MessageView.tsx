@@ -1,7 +1,10 @@
 import { useState } from "react";
+import type { ChatApiClient } from "../api/client";
 import { formatTokens } from "../format";
 import type { AssistantItem, ChatItem } from "../hooks/useChat";
 import { ActionCard } from "./ActionCard";
+import { AddToDashboard } from "./AddToDashboard";
+import { ChartCard } from "./charts/Chart";
 import { Markdown } from "./Markdown";
 
 export const FEEDBACK_REASONS: [string, string][] = [
@@ -15,9 +18,11 @@ interface Props {
   item: ChatItem;
   onRate: (item: AssistantItem, rating: "up" | "down", reason?: string, comment?: string) => void;
   onAction: (item: AssistantItem, actionId: string, op: "confirm" | "cancel" | "undo") => void;
+  /** Lets charts in answers be added to a dashboard. */
+  client?: ChatApiClient;
 }
 
-export function MessageView({ item, onRate, onAction }: Props) {
+export function MessageView({ item, onRate, onAction, client }: Props) {
   if (item.kind === "user") {
     return (
       <div className="aos-msg aos-msg--user">
@@ -25,10 +30,10 @@ export function MessageView({ item, onRate, onAction }: Props) {
       </div>
     );
   }
-  return <AssistantMessage item={item} onRate={onRate} onAction={onAction} />;
+  return <AssistantMessage item={item} onRate={onRate} onAction={onAction} client={client} />;
 }
 
-function AssistantMessage({ item, onRate, onAction }: { item: AssistantItem } & Omit<Props, "item">) {
+function AssistantMessage({ item, onRate, onAction, client }: { item: AssistantItem } & Omit<Props, "item">) {
   const [askReason, setAskReason] = useState(false);
   const [reason, setReason] = useState("wrong_numbers");
   const [comment, setComment] = useState("");
@@ -44,6 +49,9 @@ function AssistantMessage({ item, onRate, onAction }: { item: AssistantItem } & 
             <span className="aos-spinner" aria-hidden="true" /> {item.toolLabel}…
           </div>
         )}
+        {item.charts.map((chart, i) => (
+          <ChartCard key={i} data={chart} actions={client ? <AddToDashboard client={client} chart={chart} /> : undefined} />
+        ))}
         {item.actions.map((card) => (
           <ActionCard
             key={card.proposal.action_id}

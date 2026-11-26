@@ -38,6 +38,12 @@ def build_registry(
     product_api = product_api or default_product_api(settings)
     for tool in [MEDIA_MATH, VALIDATE_AD_COPY, *product_tools(product_api)]:
         registry.register(tool)
+    from chat_service.data.store import StoreProductAPI  # local import: avoids an import cycle
+
+    if isinstance(product_api, StoreProductAPI):  # charts read the organisation's stored data (the Data tab)
+        from chat_service.data.charts import Charts, chart_tool
+
+        registry.register(chart_tool(Charts(product_api.store.db)))
     if include_actions:
         for tool in action_tools(ACTION_SPECS):
             registry.register(tool)

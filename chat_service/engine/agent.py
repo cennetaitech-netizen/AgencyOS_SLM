@@ -71,6 +71,7 @@ class _Turn:
     ttft_ms: int | None = None
     sources: list[Any] | None = None  # data the answer may draw numbers from (grounding check)
     tools_used: list[str] | None = None
+    attachments: list[dict[str, Any]] | None = None  # charts shown with the answer, saved with it
 
 
 class ChatEngine:
@@ -238,6 +239,7 @@ class ChatEngine:
             started=time.monotonic(),
             sources=[text, self.clock().astimezone(ZoneInfo(org.timezone)).date().isoformat()],
             tools_used=[],
+            attachments=[],
         )
         turn.model = await self._select_model(principal, org)
         turn.writes_enabled = self.actions is not None and await self.actions.writes_enabled(principal.org_id)
@@ -368,6 +370,9 @@ class ChatEngine:
                     if result.ok:
                         turn.client_id = turn.client_id or _client_of(result.data)
                         turn.sources.append(result.data)
+                        if tool is not None and tool.emits and isinstance(result.data, dict):
+                            turn.attachments.append({"type": tool.emits, **result.data})
+                            yield event(tool.emits, **result.data)
                     tool_records.append(
                         {
                             "step": step,
@@ -513,6 +518,7 @@ class ChatEngine:
             prompt_version=turn.prompt_version,
             model_name=turn.model.name if turn.model else None,
             flags=flags,
+            attachments=turn.attachments or None,
         )
         await self.conversations.add_tool_calls(turn.message_id, tool_records)
 

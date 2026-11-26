@@ -29,6 +29,7 @@ from chat_service.billing.tokenizer import build_tokenizer
 from chat_service.billing.wallet import WalletError, WalletService
 from chat_service.config import Settings, get_settings, production_problems
 from chat_service.crypto import FieldCipher
+from chat_service.data.charts import Charts
 from chat_service.data.store import DataStore
 from chat_service.db import create_engine
 from chat_service.db.schema import chat_token_packs, chat_usage_events
@@ -100,6 +101,7 @@ class Services:
         self.db = db
         self.product_api = product_api or default_product_api(settings, db)
         self.data = DataStore(db)
+        self.charts = Charts(db)
         self.wallet = WalletService(db, settings)
         self.cipher = FieldCipher(settings.data_encryption_keys)
         self.conversations = ConversationStore(db, self.cipher)
@@ -337,6 +339,7 @@ def create_app(
                     "content": r["content"],
                     "tokens_charged": r["tokens_charged"],
                     "created_at": r["created_at"],
+                    "attachments": r["attachments"],
                 }
                 for r in rows
             ]
@@ -641,6 +644,9 @@ def create_app(
     from chat_service.api.routes_data import register_data_routes
 
     register_data_routes(app, services, principal, audited)
+    from chat_service.api.routes_charts import register_chart_routes
+
+    register_chart_routes(app, services, principal, audited)
 
     # ------------------------------------------------------------------ test site (invite links)
 

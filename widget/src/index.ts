@@ -6,6 +6,8 @@ export { AssistantPanel, DEFAULT_STARTERS, type AssistantPanelProps } from "./co
 export { AdminPage, type AdminPageProps } from "./components/AdminPage";
 export { BillingPage, type BillingPageProps } from "./components/BillingPage";
 export { DataPage, type DataPageProps } from "./components/DataPage";
+export { DashboardsPage, type DashboardsPageProps } from "./components/DashboardsPage";
+export { ChartCard, type ChartCardProps } from "./components/charts/Chart";
 export { FEEDBACK_REASONS } from "./components/MessageView";
 export { useChat } from "./hooks/useChat";
 export type * from "./types";

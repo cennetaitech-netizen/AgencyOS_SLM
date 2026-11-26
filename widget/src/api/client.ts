@@ -29,6 +29,13 @@ import type {
   DataSummary,
   ImportHistoryItem,
   ImportPreview,
+  ChartData,
+  ChartSpec,
+  Dashboard,
+  DashboardFilters,
+  DashboardSummary,
+  RangeSpec,
+  Tile,
 } from "../types";
 
 export class ApiError extends Error {
@@ -57,13 +64,14 @@ export class ChatApiClient {
     this.fetchImpl = opts.fetch ?? ((...args) => fetch(...args));
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = { ...(await this.getHeaders()) };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const resp = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
     if (!resp.ok) {
       let detail: unknown = resp.statusText;
@@ -293,5 +301,30 @@ export class ChatApiClient {
   }
   importTemplateCsv() {
     return this.request<string>("GET", "/chat/data/template.csv");
+  }
+
+  // ---------------------------------------------------------------- charts and dashboards
+
+  /** Figures for one chart. clientId is a dashboard's client filter (used when the chart has no client of its own). */
+  queryChart(chart: ChartSpec, range: RangeSpec, clientId?: string | null, signal?: AbortSignal) {
+    return this.request<ChartData>("POST", "/chat/data/query", { chart, range, client_id: clientId ?? null }, signal);
+  }
+  listDashboards() {
+    return this.request<{ dashboards: DashboardSummary[]; can_edit: boolean }>("GET", "/chat/dashboards");
+  }
+  createDashboard(name: string, starter = false) {
+    return this.request<Dashboard>("POST", "/chat/dashboards", { name, starter });
+  }
+  getDashboard(dashboardId: string) {
+    return this.request<Dashboard>("GET", `/chat/dashboards/${dashboardId}`);
+  }
+  updateDashboard(dashboardId: string, changes: { name?: string; filters?: DashboardFilters; tiles?: Tile[] }) {
+    return this.request<Dashboard>("PATCH", `/chat/dashboards/${dashboardId}`, changes);
+  }
+  addDashboardTile(dashboardId: string, tile: ChartSpec) {
+    return this.request<Dashboard>("POST", `/chat/dashboards/${dashboardId}/tiles`, tile);
+  }
+  deleteDashboard(dashboardId: string) {
+    return this.request("DELETE", `/chat/dashboards/${dashboardId}`);
   }
 }

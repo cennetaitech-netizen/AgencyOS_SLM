@@ -177,6 +177,7 @@ chat_messages = Table(
     Column("prompt_version", String(64), nullable=True),
     Column("model_name", String(128), nullable=True),
     Column("flags", JSONB, nullable=True),  # quality flags, e.g. {"ungrounded_numbers": [...]}
+    Column("attachments", JSONB, nullable=True),  # charts shown with the answer (encrypted like tool results)
     _ts("created_at"),
     CheckConstraint("role IN ('user','assistant')", name="role_valid"),
 )
@@ -546,4 +547,18 @@ data_write_log = Table(
     Column("idempotency_key", String(128), primary_key=True),
     Column("result", JSONB, nullable=False),
     _ts("created_at"),
+)
+
+
+data_dashboards = Table(
+    "data_dashboards",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("dashboard_id", UUID(as_uuid=True), primary_key=True),
+    Column("name", String(120), nullable=False),
+    Column("filters", JSONB, nullable=False),  # {"range": {...}, "client_id": ...}: applies to every tile
+    Column("tiles", JSONB, nullable=False),  # [{"id", "kind", "metric", "group", ...}] in display order
+    Column("created_by", UUID(as_uuid=True), nullable=True),
+    _ts("created_at"),
+    _ts("updated_at"),
 )

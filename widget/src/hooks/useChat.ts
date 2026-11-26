@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatApiClient } from "../api/client";
-import type { ActionProposal, ActionView, ChatError, Conversation, MessageEnd, UsageAlert, Wallet } from "../types";
+import type { ActionProposal, ActionView, ChartData, ChatError, Conversation, MessageEnd, UsageAlert, Wallet } from "../types";
 
 export interface ActionCardModel {
   proposal: ActionProposal;
@@ -25,6 +25,8 @@ export interface AssistantItem {
   end?: MessageEnd;
   error?: ChatError;
   actions: ActionCardModel[];
+  /** Charts the assistant drew for this answer (figures straight from the data, not from the model's text). */
+  charts: ChartData[];
   rating?: "up" | "down";
 }
 
@@ -101,6 +103,7 @@ export function useChat(client: ChatApiClient) {
                   streaming: false,
                   toolLabel: null,
                   actions: [],
+                  charts: (m.attachments ?? []).filter((a) => a.type === "chart"),
                   end:
                     m.tokens_charged != null
                       ? ({ tokens_charged: m.tokens_charged, message_id: m.id } as MessageEnd)
@@ -133,7 +136,7 @@ export function useChat(client: ChatApiClient) {
         setItems((prev) => [
           ...prev,
           { kind: "user", id: localId(), text: trimmed },
-          { kind: "assistant", id: assistantId, text: "", streaming: true, toolLabel: null, actions: [] },
+          { kind: "assistant", id: assistantId, text: "", streaming: true, toolLabel: null, actions: [], charts: [] },
         ]);
         const controller = new AbortController();
         abortRef.current = controller;
@@ -150,6 +153,9 @@ export function useChat(client: ChatApiClient) {
               break;
             case "token":
               patchAssistant(assistantId, (a) => ({ ...a, text: a.text + ev.data.text, toolLabel: null }));
+              break;
+            case "chart":
+              patchAssistant(assistantId, (a) => ({ ...a, charts: [...a.charts, ev.data] }));
               break;
             case "action.proposed":
               patchAssistant(assistantId, (a) => ({ ...a, actions: [...a.actions, { proposal: ev.data }] }));

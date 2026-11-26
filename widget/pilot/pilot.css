@@ -40,12 +40,12 @@
 html, body, #root { height: 100%; margin: 0; }
 body { background: var(--p-bg); color: var(--p-text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 
-.pilot { display: grid; grid-template-rows: auto auto 1fr; height: 100%; max-width: 1280px; margin: 0 auto; padding: 12px 16px 16px; box-sizing: border-box; gap: 10px; }
+.pilot { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; height: 100%; max-width: 1280px; margin: 0 auto; padding: 12px 16px 16px; box-sizing: border-box; gap: 10px; }
 .pilot-header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .pilot-brand { font-weight: 650; font-size: 16px; display: flex; align-items: center; gap: 8px; }
 .pilot-badge { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--p-warn-bg); color: var(--p-warn); }
-.pilot-tabs { display: flex; gap: 4px; flex: 1; }
-.pilot-tabs button { border: 0; background: none; color: var(--p-muted); font: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+.pilot-tabs { display: flex; gap: 4px; flex: 1; min-width: 0; }
+.pilot-tabs button { flex: none; white-space: nowrap; border: 0; background: none; color: var(--p-muted); font: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
 .pilot-tabs button:hover { color: var(--p-text); }
 .pilot-tabs button.is-active { background: var(--p-card); color: var(--p-text); font-weight: 600; box-shadow: 0 0 0 1px var(--p-border); }
 .pilot-tabs button:focus-visible { outline: 2px solid var(--p-accent); outline-offset: 2px; }
