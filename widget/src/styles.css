@@ -294,3 +294,13 @@
 .aos-dash__add form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
 .aos-dash__add label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--aos-muted); }
 .aos-dash__add select, .aos-dash__add input { font: inherit; padding: 5px 8px; }
+
+/* ------------------------------------------------------------------ every imported column (fields) */
+.aos-data-extra { margin: 12px 0; }
+.aos-data-extra summary { cursor: pointer; font-weight: 600; }
+.aos-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--aos-border); font-size: 11px; font-weight: 500; color: var(--aos-muted); vertical-align: middle; }
+.aos-small { font-size: 12px; }
+.aos-data-core { margin: 6px 0 12px; padding-left: 18px; }
+.aos-field--search { max-width: 360px; margin-top: 12px; }
+.aos-data-fields tr.is-hidden th, .aos-data-fields tr.is-hidden td { opacity: 0.6; }
+.aos-data-fields td, .aos-data-fields th { vertical-align: top; }

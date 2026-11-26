@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, type ChatApiClient } from "../api/client";
 import type {
+  CatalogueField,
+  CoreField,
+  FieldAggregation,
+  FieldChanges,
+  FieldUnit,
+  FieldWeight,
   DailyMetrics,
   DailyResult,
   DataCampaign,
@@ -16,7 +22,7 @@ export interface DataPageProps {
   initialTab?: DataTab;
 }
 
-type DataTab = "import" | "campaigns" | "history";
+type DataTab = "import" | "campaigns" | "fields" | "history";
 
 const FIELD_LABELS: Record<DataField, string> = {
   date: "Date",
@@ -33,6 +39,26 @@ const FIELD_LABELS: Record<DataField, string> = {
 const REQUIRED: DataField[] = ["date", "campaign", "spend"];
 const METRICS: (keyof DailyMetrics)[] = ["spend", "impressions", "clicks", "conversions", "revenue"];
 const STATUS_LABEL = { active: "Active", paused: "Paused", ended: "Ended" } as const;
+const UNIT_LABELS: Record<FieldUnit, string> = {
+  money: "Money",
+  count: "Count",
+  number: "Number",
+  percent: "Percentage",
+  text: "Text",
+};
+const AGG_LABELS: Record<FieldAggregation, string> = {
+  sum: "Added up",
+  weighted_avg: "Weighted average",
+  avg: "Plain average",
+  last: "Latest value",
+  none: "Can't be added up (e.g. reach)",
+};
+const WEIGHT_LABELS: Record<FieldWeight, string> = {
+  impressions: "impressions",
+  clicks: "clicks",
+  conversions: "conversions",
+  spend: "spend",
+};
 
 const num = (n: number | null | undefined, digits = 2) =>
   n == null ? "–" : n.toLocaleString(undefined, { maximumFractionDigits: digits });
@@ -94,6 +120,7 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
   const tabs: [DataTab, string][] = [
     ["import", "Import a file"],
     ["campaigns", "Clients & campaigns"],
+    ["fields", "Fields"],
     ["history", "Import history"],
   ];
   const empty = summary !== null && summary.clients === 0;
@@ -164,6 +191,7 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
           <ImportPanel client={client} summary={summary} onImported={refresh} onDone={() => setTab("campaigns")} />
         )}
         {summary && tab === "campaigns" && <CampaignsPanel client={client} summary={summary} version={version} onChange={refresh} />}
+        {tab === "fields" && <FieldsPanel client={client} version={version} />}
         {tab === "history" && <HistoryPanel client={client} version={version} />}
       </div>
 
@@ -240,6 +268,19 @@ function ImportPanel({
     }
   };
 
+  const keepColumn = async (column: string, keep: boolean) => {
+    if (!preview) return;
+    setBusy("Checking again…");
+    setError(null);
+    try {
+      setPreview(await client.remapImport(preview.import_id, {}, keep ? { keep_columns: [column] } : { skip_columns: [column] }));
+    } catch (e) {
+      setError(errorText(e, "Couldn't change the column."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const commit = async () => {
     if (!preview) return;
     setBusy("Importing…");
@@ -282,6 +323,7 @@ function ImportPanel({
           {r.new_campaigns ? `, with ${r.new_campaigns} new campaign${r.new_campaigns === 1 ? "" : "s"}` : ""}
           {r.new_clients ? ` and ${r.new_clients} new client${r.new_clients === 1 ? "" : "s"}` : ""}.
           {r.rows_rejected ? ` ${r.rows_rejected} row${r.rows_rejected === 1 ? " was" : "s were"} skipped because of errors.` : ""}
+          {r.extra_fields ? ` Also kept ${count(r.extra_fields, "other column")}${r.new_fields ? ` (${count(r.new_fields, "new field")} in the Fields tab)` : ""}.` : ""}
         </p>
         <p className="aos-muted">The assistant can answer questions about it now, for example “How did my campaigns do last week?”</p>
         <div className="aos-row">
@@ -399,8 +441,71 @@ function ImportPanel({
           </tbody>
         </table>
       </div>
-      {p.unmapped_columns.length > 0 && (
-        <p className="aos-field__hint">Not used: {p.unmapped_columns.join(", ")}</p>
+      {(p.extra_fields?.length ?? 0) > 0 && (
+        <details className="aos-data-extra" open={(p.extra_fields?.length ?? 0) <= 12}>
+          <summary>
+            Also keeping {count(p.extra_fields!.length, "other column")}
+            {p.extra_fields!.some((f) => f.new) && <> ({count(p.extra_fields!.filter((f) => f.new).length, "new field")})</>}
+          </summary>
+          <p className="aos-field__hint">
+            Every column is kept so you and the assistant can use it later. Check how each one adds up; you can change it
+            in the Fields tab after importing.
+          </p>
+          <div className="aos-table-wrap">
+            <table className="aos-table">
+              <thead>
+                <tr>
+                  <th scope="col">Column</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Across days and campaigns</th>
+                  <th scope="col">Rows with a value</th>
+                  <th scope="col">
+                    <span className="aos-sr-only">Keep</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {p.extra_fields!.map((f) => (
+                  <tr key={f.column}>
+                    <th scope="row">
+                      {f.column}
+                      {f.label !== f.column && <span className="aos-muted"> → {f.label}</span>}
+                      {f.new && <span className="aos-tag">New</span>}
+                    </th>
+                    <td>{UNIT_LABELS[f.unit]}</td>
+                    <td>{f.how}</td>
+                    <td>{num(f.filled, 0)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="aos-btn aos-btn--link"
+                        disabled={!!busy}
+                        aria-label={`Don't keep ${f.column}`}
+                        onClick={() => void keepColumn(f.column, false)}
+                      >
+                        Don't keep
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+      {(p.skipped_columns?.length ?? 0) > 0 && (
+        <p className="aos-field__hint">
+          Not kept:{" "}
+          {p.skipped_columns!.map((c, i) => (
+            <span key={c}>
+              {i > 0 && ", "}
+              {c}{" "}
+              <button type="button" className="aos-btn aos-btn--link" disabled={!!busy} onClick={() => void keepColumn(c, true)}>
+                Keep
+              </button>
+            </span>
+          ))}
+        </p>
       )}
 
       {(p.needs.includes("client") || p.needs.includes("platform")) && !p.blocking && (
@@ -1094,5 +1199,212 @@ function HistoryPanel({ client, version }: { client: ChatApiClient; version: num
         </tbody>
       </table>
     </div>
+  );
+}
+
+// --------------------------------------------------------------------------- the field catalogue
+
+/** Every field the organisation has: the core measures, and every other column kept from imports, with how each
+ * adds up. Editors can correct a field's name, type, rule and description, or hide it. */
+function FieldsPanel({ client, version }: { client: ChatApiClient; version: number }) {
+  const [data, setData] = useState<{ core: CoreField[]; fields: CatalogueField[]; can_edit: boolean } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+
+  useEffect(() => {
+    client
+      .listFields()
+      .then(setData)
+      .catch((e) => setError(errorText(e, "Couldn't load the fields.")));
+  }, [client, version]);
+
+  if (!data) return error ? <p className="aos-error">{error}</p> : <p>Loading…</p>;
+  const q = query.trim().toLowerCase();
+  const shown = data.fields.filter(
+    (f) => !q || [f.label, f.key, ...f.aliases, ...f.platforms].some((t) => t.toLowerCase().includes(q)),
+  );
+
+  const save = async (key: string, changes: FieldChanges) => {
+    setError(null);
+    try {
+      const updated = await client.updateField(key, changes);
+      setData((d) => (d ? { ...d, fields: d.fields.map((f) => (f.key === key ? updated : f)) } : d));
+      setEditing(null);
+    } catch (e) {
+      setError(errorText(e, "Couldn't save the field."));
+    }
+  };
+
+  return (
+    <section>
+      <h3>Fields</h3>
+      <p className="aos-field__hint">
+        The core measures are the same for everyone. Every other column from your imports is kept as a field, which the
+        assistant, charts and dashboards can use. How a field adds up matters: spend adds up across days, impression share
+        is an average weighted by impressions, and reach can't be added up at all.
+      </p>
+      {error && (
+        <p className="aos-error" role="alert">
+          {error}
+        </p>
+      )}
+      <details>
+        <summary>Core measures ({data.core.length})</summary>
+        <ul className="aos-data-core">
+          {data.core.map((f) => (
+            <li key={f.key}>
+              <strong>{f.label}</strong> <span className="aos-muted">· {f.how}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      {data.fields.length === 0 ? (
+        <p className="aos-muted">No other columns yet. Import an export with more columns and they'll appear here.</p>
+      ) : (
+        <>
+          <label className="aos-field aos-field--search">
+            <span className="aos-field__label">Find a field</span>
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. impression share" />
+          </label>
+          <p className="aos-muted">
+            {count(shown.length, "field")}
+            {shown.length !== data.fields.length ? ` of ${data.fields.length}` : ""}
+          </p>
+          <div className="aos-table-wrap">
+            <table className="aos-table aos-data-fields">
+              <thead>
+                <tr>
+                  <th scope="col">Field</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Across days and campaigns</th>
+                  <th scope="col">Platforms</th>
+                  <th scope="col">From columns</th>
+                  {data.can_edit && (
+                    <th scope="col">
+                      <span className="aos-sr-only">Edit</span>
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((f) =>
+                  editing === f.key ? (
+                    <tr key={f.key}>
+                      <td colSpan={data.can_edit ? 6 : 5}>
+                        <FieldForm field={f} onSave={(c) => void save(f.key, c)} onCancel={() => setEditing(null)} />
+                      </td>
+                    </tr>
+                  ) : (
+                    <tr key={f.key} className={f.hidden ? "is-hidden" : undefined}>
+                      <th scope="row">
+                        {f.label}
+                        {f.hidden && <span className="aos-tag">Hidden</span>}
+                        <div className="aos-muted aos-small">{f.key}</div>
+                        {f.description && <div className="aos-small">{f.description}</div>}
+                      </th>
+                      <td>{UNIT_LABELS[f.unit]}</td>
+                      <td>{f.how}</td>
+                      <td>{f.platforms.join(", ") || "–"}</td>
+                      <td className="aos-small">{f.aliases.join(", ")}</td>
+                      {data.can_edit && (
+                        <td>
+                          <button type="button" className="aos-btn aos-btn--link" aria-label={`Edit ${f.label}`} onClick={() => setEditing(f.key)}>
+                            Edit
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ),
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function FieldForm({ field, onSave, onCancel }: { field: CatalogueField; onSave: (c: FieldChanges) => void; onCancel: () => void }) {
+  const [label, setLabel] = useState(field.label);
+  const [unit, setUnit] = useState<FieldUnit>(field.unit);
+  const [aggregation, setAggregation] = useState<FieldAggregation>(field.aggregation);
+  const [weight, setWeight] = useState<FieldWeight>(field.weight ?? "impressions");
+  const [description, setDescription] = useState(field.description ?? "");
+  const [hidden, setHidden] = useState(field.hidden);
+  const isText = field.unit === "text";
+  const units = (Object.keys(UNIT_LABELS) as FieldUnit[]).filter((u) => (u === "text") === isText);
+  const aggs = isText ? (["last", "none"] as FieldAggregation[]) : (Object.keys(AGG_LABELS) as FieldAggregation[]);
+
+  return (
+    <form
+      className="aos-form aos-form--inline"
+      aria-label={`Edit ${field.label}`}
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        onSave({
+          label: label.trim(),
+          unit,
+          aggregation,
+          weight: aggregation === "weighted_avg" ? weight : null,
+          description: description.trim() || null,
+          hidden,
+        });
+      }}
+    >
+      <label className="aos-field">
+        <span className="aos-field__label">Name</span>
+        <input value={label} maxLength={200} required onChange={(e) => setLabel(e.target.value)} />
+      </label>
+      <label className="aos-field">
+        <span className="aos-field__label">Type</span>
+        <select value={unit} onChange={(e) => setUnit(e.target.value as FieldUnit)} disabled={isText}>
+          {units.map((u) => (
+            <option key={u} value={u}>
+              {UNIT_LABELS[u]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="aos-field">
+        <span className="aos-field__label">Across days and campaigns</span>
+        <select value={aggregation} onChange={(e) => setAggregation(e.target.value as FieldAggregation)}>
+          {aggs.map((a) => (
+            <option key={a} value={a}>
+              {AGG_LABELS[a]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {aggregation === "weighted_avg" && (
+        <label className="aos-field">
+          <span className="aos-field__label">Weighted by</span>
+          <select value={weight} onChange={(e) => setWeight(e.target.value as FieldWeight)}>
+            {(Object.keys(WEIGHT_LABELS) as FieldWeight[]).map((w) => (
+              <option key={w} value={w}>
+                {WEIGHT_LABELS[w]}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="aos-field">
+        <span className="aos-field__label">Description (optional)</span>
+        <input value={description} maxLength={1000} onChange={(e) => setDescription(e.target.value)} />
+      </label>
+      <label className="aos-check">
+        <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} />
+        <span>Hide from charts and the assistant</span>
+      </label>
+      <div className="aos-row">
+        <button type="submit" className="aos-btn aos-btn--primary">
+          Save
+        </button>
+        <button type="button" className="aos-btn" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }

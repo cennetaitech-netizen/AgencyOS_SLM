@@ -80,6 +80,8 @@ async def test_import_preview_then_commit(make_app):
         "new_clients": 1,
         "new_campaigns": 2,
         "rows_rejected": 1,
+        "extra_fields": 0,  # the file has only the core columns
+        "new_fields": 0,
         "client_name": "Acme Foods",
         "platform": None,
     }

@@ -14,11 +14,14 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, cast, delete, func, literal_column, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from chat_service.data.fields import AGGREGATIONS, UNITS, WEIGHTS, Catalogue, FieldDef, header_norm
 from chat_service.data.importer import (
+    FIELDS,
     PLATFORMS,
     CheckResult,
     ImportFileError,
@@ -27,13 +30,21 @@ from chat_service.data.importer import (
     norm,
     slug_id,
 )
-from chat_service.db.schema import data_campaigns, data_clients, data_daily, data_imports, data_write_log
+from chat_service.db.schema import (
+    data_campaigns,
+    data_clients,
+    data_daily,
+    data_fields,
+    data_imports,
+    data_write_log,
+)
 from chat_service.tools.product import MockProductAPI, ProductWriteConflict, _derived
 from chat_service.tools.registry import ToolContext, ToolInputError
 
 STATUSES = ("active", "paused", "ended")
 MAX_BREAKDOWN_ROWS = 62
 BATCH = 1000
+MAX_FIELDS_PER_ORG = 2000
 NO_DATA_NOTE = "No campaign data has been added for this organisation yet. An admin can import a file in the Data tab."
 
 
@@ -367,9 +378,10 @@ class DataStore:
     async def create_import(
         self, org_id: uuid.UUID, user_id: uuid.UUID, user_name: str, filename: str, table: Table
     ) -> dict[str, Any]:
-        result = check(table)  # a missing date/campaign/spend column shows in the report as 'blocking'
         import_id = uuid.uuid4()
         async with self.db.begin() as conn:
+            # a missing date/campaign/spend column shows in the report as 'blocking'
+            result = check(table, catalogue=await self._catalogue(conn, org_id))
             report = result.report(await self._existing_campaign_keys(conn, org_id))
             await conn.execute(
                 data_imports.insert().values(
@@ -379,7 +391,7 @@ class DataStore:
                     user_name=user_name[:120],
                     filename=filename[:255],
                     raw=table.to_json(),
-                    mapping=result.mapping,
+                    mapping=result.saved_mapping(),
                     summary=report,
                 )
             )
@@ -398,9 +410,15 @@ class DataStore:
         return {"import_id": str(row.id), "filename": row.filename, "status": row.status, **(row.summary or {})}
 
     async def remap_import(
-        self, org_id: uuid.UUID, import_id: uuid.UUID, mapping: dict[str, str | None]
+        self,
+        org_id: uuid.UUID,
+        import_id: uuid.UUID,
+        mapping: dict[str, str | None],
+        skip_columns: list[str] | None = None,
+        keep_columns: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Change which file column feeds the given fields (by header name; None = no column), and re-check."""
+        """Change which file column feeds the given fields (by header name; None = no column), choose extra columns
+        not to keep (or to keep again), and re-check."""
         async with self.db.begin() as conn:
             row = await self._load_import(conn, org_id, import_id, for_update=True)
             if row.status != "preview":
@@ -408,18 +426,29 @@ class DataStore:
             table = Table.from_json(row.raw)
             idx = dict(row.mapping or {})  # only the fields given change; the rest keep their current column
             for fld, header in mapping.items():
+                if fld not in FIELDS:
+                    raise DataError(f"Unknown field {fld!r}.")
                 if header in (None, ""):
                     idx[fld] = None
                 elif header in table.header:
                     idx[fld] = table.header.index(header)
                 else:
                     raise DataError(f"The file has no column called {header!r}.")
-            result = check(table, idx)
+            skip = set(idx.get("_skip") or [])
+            for header in skip_columns or []:
+                if header not in table.header:
+                    raise DataError(f"The file has no column called {header!r}.")
+                skip.add(table.header.index(header))
+            for header in keep_columns or []:
+                if header in table.header:
+                    skip.discard(table.header.index(header))
+            idx["_skip"] = sorted(skip)
+            result = check(table, idx, await self._catalogue(conn, org_id))
             report = result.report(await self._existing_campaign_keys(conn, org_id))
             await conn.execute(
                 update(data_imports)
                 .where(data_imports.c.id == import_id)
-                .values(mapping=result.mapping, summary=report)
+                .values(mapping=result.saved_mapping(), summary=report)
             )
         return {"import_id": str(import_id), "filename": row.filename, "status": "preview", **report}
 
@@ -439,7 +468,7 @@ class DataStore:
             if row.status != "preview":
                 raise DataError("This import has already been completed.")
             table = Table.from_json(row.raw)
-            result: CheckResult = check(table, row.mapping)
+            result: CheckResult = check(table, row.mapping, await self._catalogue(conn, org_id))
             if result.extra.get("blocking"):
                 raise DataError(result.extra["blocking"])
             if "client" in result.missing and not (client_name or "").strip():
@@ -466,6 +495,7 @@ class DataStore:
             known_ids = set(camps.values())
             new_clients = new_campaigns = 0
             daily_values = []
+            field_platforms: dict[str, set[str]] = {}
             for r in result.rows:
                 cname = (r.client_name or client_name or "").strip()
                 cid = clients.get(norm(cname))
@@ -498,6 +528,8 @@ class DataStore:
                     known_ids.add(camp_id)
                     camps[key] = camp_id
                     new_campaigns += 1
+                for k in r.extra:
+                    field_platforms.setdefault(k, set()).add(r.platform or platform or "other")
                 daily_values.append(
                     {
                         "org_id": org_id,
@@ -508,6 +540,7 @@ class DataStore:
                         "spend": r.spend,
                         "conversions": r.conversions,
                         "revenue": r.revenue,
+                        "extra": r.extra or None,
                         "import_id": import_id,
                     }
                 )
@@ -519,9 +552,15 @@ class DataStore:
                 if k in merged:
                     for m in ("impressions", "clicks", "spend", "conversions", "revenue"):
                         merged[k][m] += v[m]
+                    if v["extra"]:
+                        merged[k]["extra"] = {**(merged[k]["extra"] or {}), **v["extra"]}
                 else:
                     merged[k] = v
             values = list(merged.values())
+            new_fields = await self._save_fields(conn, org_id, result, field_platforms)
+            # Core figures are replaced; extra fields are merged, so a second report for the same days (say,
+            # impression share) adds its columns to the first instead of wiping them.
+            empty = cast(literal_column("'{}'"), JSONB)
             for i in range(0, len(values), BATCH):
                 stmt = pg_insert(data_daily).values(values[i : i + BATCH])
                 await conn.execute(
@@ -533,6 +572,9 @@ class DataStore:
                             "spend": stmt.excluded.spend,
                             "conversions": stmt.excluded.conversions,
                             "revenue": stmt.excluded.revenue,
+                            "extra": func.coalesce(data_daily.c.extra, empty).op("||")(
+                                func.coalesce(stmt.excluded.extra, empty)
+                            ),
                             "import_id": stmt.excluded.import_id,
                             "updated_at": func.now(),
                         },
@@ -545,6 +587,8 @@ class DataStore:
                     "new_clients": new_clients,
                     "new_campaigns": new_campaigns,
                     "rows_rejected": result.rows_rejected,
+                    "extra_fields": len([k for k in result.filled if result.filled[k]]),
+                    "new_fields": new_fields,
                     "client_name": client_name if "client" in result.missing else None,
                     "platform": platform if "platform" in result.missing else None,
                 },
@@ -601,6 +645,143 @@ class DataStore:
                 )
             return out
 
+    # ------------------------------------------------------------------ the field catalogue
+
+    async def _catalogue(self, conn, org_id: uuid.UUID) -> Catalogue:
+        rows = (await conn.execute(select(data_fields).where(data_fields.c.org_id == org_id))).all()
+        return Catalogue(
+            {r.field_key: FieldDef(r.field_key, r.label, r.unit, r.aggregation, r.weight) for r in rows},
+            {header_norm(a): r.field_key for r in rows for a in (r.aliases or [])},
+        )
+
+    async def _save_fields(self, conn, org_id: uuid.UUID, result: CheckResult, platforms: dict[str, set[str]]) -> int:
+        """Add the file's extra fields to the catalogue (new ones with their worked-out type and rule; known ones
+        gain this file's header and platforms). Returns how many are new."""
+        kept = [(i, fd) for i, fd, _ in result.extras if result.filled.get(fd.key)]
+        if not kept:
+            return 0
+        existing = {
+            r.field_key: r
+            for r in await conn.execute(
+                select(data_fields.c.field_key, data_fields.c.aliases, data_fields.c.platforms).where(
+                    data_fields.c.org_id == org_id
+                )
+            )
+        }
+        new = [fd.key for _, fd in kept if fd.key not in existing]
+        if len(existing) + len(new) > MAX_FIELDS_PER_ORG:
+            raise DataError(
+                f"This file would take your organisation past {MAX_FIELDS_PER_ORG} fields. "
+                "Choose columns not to keep in the preview."
+            )
+        for i, fd in kept:
+            header = str(result.header[i]).strip()[:200]
+            old = existing.get(fd.key)
+            aliases = list(old.aliases) if old else []
+            if header not in aliases:
+                aliases.append(header)
+            plats = sorted(set(old.platforms if old else []) | platforms.get(fd.key, set()))
+            stmt = pg_insert(data_fields).values(
+                org_id=org_id,
+                field_key=fd.key,
+                label=fd.label,
+                unit=fd.unit,
+                aggregation=fd.aggregation,
+                weight=fd.weight,
+                platforms=plats,
+                aliases=aliases[-20:],
+            )
+            await conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["org_id", "field_key"],
+                    set_={
+                        "aliases": stmt.excluded.aliases,
+                        "platforms": stmt.excluded.platforms,
+                        "updated_at": func.now(),
+                    },
+                )
+            )
+        return len(new)
+
+    @staticmethod
+    def _field_json(r: Any) -> dict[str, Any]:
+        fd = FieldDef(r.field_key, r.label, r.unit, r.aggregation, r.weight)
+        return {
+            "key": r.field_key,
+            "label": r.label,
+            "unit": r.unit,
+            "aggregation": r.aggregation,
+            "weight": r.weight,
+            "how": fd.how(),
+            "platforms": r.platforms,
+            "aliases": r.aliases,
+            "description": r.description,
+            "hidden": r.hidden,
+            "core": False,
+            "updated_at": _f(r.updated_at),
+        }
+
+    async def list_fields(self, org_id: uuid.UUID, include_hidden: bool = True) -> list[dict[str, Any]]:
+        q = select(data_fields).where(data_fields.c.org_id == org_id).order_by(data_fields.c.label)
+        if not include_hidden:
+            q = q.where(data_fields.c.hidden.is_(False))
+        async with self.db.connect() as conn:
+            return [self._field_json(r) for r in await conn.execute(q)]
+
+    async def get_field(self, org_id: uuid.UUID, key: str) -> dict[str, Any]:
+        async with self.db.connect() as conn:
+            r = (
+                await conn.execute(
+                    select(data_fields).where(and_(data_fields.c.org_id == org_id, data_fields.c.field_key == key))
+                )
+            ).first()
+        if r is None:
+            raise NotFound(f"field {key!r} not found")
+        return self._field_json(r)
+
+    async def update_field(self, org_id: uuid.UUID, key: str, changes: dict[str, Any]) -> dict[str, Any]:
+        """Correct a field's label, type, rule, description or visibility. Text stays text and numbers stay numbers
+        (the stored values were read as that type)."""
+        cur = await self.get_field(org_id, key)
+        values: dict[str, Any] = {}
+        unit = changes.get("unit", cur["unit"])
+        if unit not in UNITS:
+            raise DataError("Choose a type from the list.")
+        if (unit == "text") != (cur["unit"] == "text"):
+            raise DataError("A text field stays text and a number field stays a number; the values were read that way.")
+        agg = changes.get("aggregation", cur["aggregation"])
+        if agg not in AGGREGATIONS:
+            raise DataError("Choose how the field adds up from the list.")
+        if unit == "text" and agg not in ("last", "none"):
+            raise DataError("A text field can only show its latest value.")
+        weight = changes.get("weight", cur["weight"])
+        if agg == "weighted_avg":
+            weight = weight or "impressions"
+            if weight not in WEIGHTS:
+                raise DataError("Weight it by impressions, clicks, conversions or spend.")
+        else:
+            weight = None
+        values.update(unit=unit, aggregation=agg, weight=weight)
+        if changes.get("label") is not None:
+            label = str(changes["label"]).strip()
+            if not label:
+                raise DataError("The name can't be empty.")
+            values["label"] = label[:200]
+        if "description" in changes:
+            values["description"] = str(changes["description"] or "").strip()[:1000] or None
+        if changes.get("hidden") is not None:
+            values["hidden"] = bool(changes["hidden"])
+        async with self.db.begin() as conn:
+            r = (
+                await conn.execute(
+                    update(data_fields)
+                    .where(and_(data_fields.c.org_id == org_id, data_fields.c.field_key == key))
+                    .values(**values, updated_at=func.now())
+                    .returning(*data_fields.c)
+                )
+            ).one()
+        return self._field_json(r)
+
     # ------------------------------------------------------------------ sample data
 
     async def load_sample(self, org_id: uuid.UUID, today: date | None = None) -> dict[str, int]:
@@ -655,6 +836,7 @@ class DataStore:
             camps = await conn.execute(delete(data_campaigns).where(data_campaigns.c.org_id == org_id))
             clients = await conn.execute(delete(data_clients).where(data_clients.c.org_id == org_id))
             await conn.execute(delete(data_write_log).where(data_write_log.c.org_id == org_id))
+            await conn.execute(delete(data_fields).where(data_fields.c.org_id == org_id))
         return {"clients": clients.rowcount, "campaigns": camps.rowcount, "daily_rows": daily.rowcount}
 
 

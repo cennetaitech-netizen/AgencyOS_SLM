@@ -6,6 +6,9 @@ silently fixed: a value we can't read rejects that row, and the report says whic
 
 The expected shape is one row per campaign per day, as Google Ads, Meta, LinkedIn and DV360 export it. Several
 rows for the same campaign and day (e.g. an ad-set level export) are added together.
+
+Every other column is kept too (impression share, reach, video views, quality score, …) as an extra field, typed and
+combined by the rules in ``fields.py``. A value we can't read in an extra column only leaves that cell empty.
 """
 
 from __future__ import annotations
@@ -18,7 +21,10 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from chat_service.data.fields import Catalogue, FieldDef
 
 MAX_ROWS = 50_000
 HEADER_SCAN_ROWS = 20  # exports often start with a title and a date-range line before the header
@@ -329,6 +335,7 @@ class DailyRow:
     conversions: Decimal = Decimal(0)
     revenue: Decimal = Decimal(0)
     combined: int = 1  # how many file rows were added together into this one
+    extra: dict[str, Any] = field(default_factory=dict)  # field key → value, for every other kept column
 
 
 @dataclass
@@ -342,6 +349,12 @@ class CheckResult:
     mapping: dict[str, int | None]
     header: list[str]
     extra: dict[str, Any] = field(default_factory=dict)
+    skip: list[int] = field(default_factory=list)  # columns the user chose not to keep
+    extras: list[tuple[int, FieldDef, bool]] = field(default_factory=list)  # (column, field, new to the org)
+    filled: dict[str, int] = field(default_factory=dict)  # field key → rows with a value
+
+    def saved_mapping(self) -> dict[str, Any]:
+        return {**self.mapping, "_skip": self.skip}
 
     @property
     def rows_rejected(self) -> int:
@@ -371,11 +384,27 @@ class CheckResult:
             for m in METRICS:
                 totals[m] += getattr(r, m)
         days = [r.day for r in self.rows]
-        unmapped = [h for i, h in enumerate(self.header) if h and i not in self.mapping.values()]
+        kept = {i for i, _, _ in self.extras}
+        unmapped = [h for i, h in enumerate(self.header) if h and i not in self.mapping.values() and i not in kept]
         return {
             "header": self.header,
             "mapping": {k: (self.header[v] if v is not None else None) for k, v in self.mapping.items()},
             "unmapped_columns": unmapped,
+            "extra_fields": [
+                {
+                    "column": self.header[i],
+                    "key": fd.key,
+                    "label": fd.label,
+                    "unit": fd.unit,
+                    "aggregation": fd.aggregation,
+                    "weight": fd.weight,
+                    "how": fd.how(),
+                    "filled": self.filled.get(fd.key, 0),
+                    "new": new,
+                }
+                for i, fd, new in self.extras
+            ],
+            "skipped_columns": [self.header[i] for i in self.skip if i < len(self.header)],
             "missing_required": self.extra.get("missing_required", []),
             "blocking": self.extra.get("blocking"),
             "needs": self.missing,
@@ -412,12 +441,50 @@ def _num(d: Decimal | int) -> float | int:
     return int(d) if isinstance(d, int) or d == d.to_integral_value() else float(round(d, 2))
 
 
-def check(table: Table, mapping: dict[str, int | None] | None = None) -> CheckResult:
-    """Validate every row. Rows with any unreadable value are rejected whole and listed in ``errors``."""
-    mapping = {**dict.fromkeys(FIELDS), **(mapping if mapping is not None else guess_mapping(table.header))}
+def _extra_columns(
+    table: Table, mapping: dict[str, int | None], skip: set[int], catalogue: Catalogue | None
+) -> tuple[list[tuple[int, FieldDef, bool]], list[str]]:
+    """Every column not matched to a core field and not skipped: (column, field, new to the org)."""
+    from chat_service.data.fields import MAX_FIELDS_PER_FILE, Catalogue, FieldDef
+
+    cat = catalogue or Catalogue({}, {})
+    used_cols = {i for i in mapping.values() if i is not None}
+    out: list[tuple[int, FieldDef, bool]] = []
+    keys: set[str] = set()
+    warnings: list[str] = []
+    for i, header in enumerate(table.header):
+        if i in used_cols or i in skip or not str(header).strip():
+            continue
+        if len(out) >= MAX_FIELDS_PER_FILE:
+            warnings.append(f"Only the first {MAX_FIELDS_PER_FILE} extra columns are kept.")
+            break
+        values = [r[i] for r in table.rows[:500] if i < len(r)]
+        fd, new = cat.resolve(header, values)
+        if fd.key in keys:  # two columns that mean the same field (e.g. "Views" and "Video views"): keep both
+            n = 2
+            while f"{fd.key}_{n}" in keys:
+                n += 1
+            fd = FieldDef(f"{fd.key}_{n}"[:64], str(header).strip()[:200], fd.unit, fd.aggregation, fd.weight)
+            new = True
+        keys.add(fd.key)
+        out.append((i, fd, new))
+    return out, warnings
+
+
+def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalogue | None = None) -> CheckResult:
+    """Validate every row. Rows with an unreadable core value are rejected whole and listed in ``errors``; an
+    unreadable value in an extra column only leaves that cell empty. ``mapping`` may carry ``_skip``: the columns
+    the user chose not to keep. ``catalogue``: the organisation's fields, so known columns keep their key and type."""
+    from chat_service.data.fields import Combiner, parse_value
+
+    given = dict(mapping) if mapping is not None else dict(guess_mapping(table.header))
+    skip = sorted({int(i) for i in given.pop("_skip", None) or [] if 0 <= int(i) < len(table.header)})
+    mapping = {**dict.fromkeys(FIELDS), **{k: v for k, v in given.items() if k in FIELDS}}
     for fld, idx in mapping.items():
         if idx is not None and not (0 <= idx < len(table.header)):
             mapping[fld] = None
+    extras, extra_warnings = _extra_columns(table, mapping, set(skip), catalogue)
+    defs = {fd.key: fd for _, fd, _ in extras}
     errors: list[Problem] = []
     warnings: list[str] = []
     missing_required = [
@@ -432,7 +499,7 @@ def check(table: Table, mapping: dict[str, int | None] | None = None) -> CheckRe
             + ", ".join(names[f] for f in missing_required)
             + " below (or add it to the file)."
         )
-        result = CheckResult([], [], [], len(table.rows), 0, missing, mapping, table.header)
+        result = CheckResult([], [], [], len(table.rows), 0, missing, mapping, table.header, skip=skip, extras=extras)
         result.extra = {"blocking": blocking, "missing_required": missing_required}
         return result
     for m in METRICS:
@@ -444,6 +511,8 @@ def check(table: Table, mapping: dict[str, int | None] | None = None) -> CheckRe
         return row[idx] if idx is not None and idx < len(row) else None
 
     merged: dict[tuple[str, str, date], DailyRow] = {}
+    combiners: dict[tuple[str, str, date], Combiner] = {}
+    bad_extra: dict[int, int] = {}
     skipped = 0
     clicks_over_impr = 0
     unknown_platforms: set[str] = set()
@@ -488,6 +557,16 @@ def check(table: Table, mapping: dict[str, int | None] | None = None) -> CheckRe
             clicks_over_impr += 1
         client = str(cell(row, "client") or "").strip()
         key = (norm(client), campaign_id or norm(campaign), day)
+        weights = {m: float(values[m]) for m in ("impressions", "clicks", "conversions", "spend")}
+        comb = combiners.setdefault(key, Combiner())
+        for i, fd, _ in extras:
+            raw = row[i] if i < len(row) else None
+            try:
+                val = parse_value(raw, fd.unit)
+            except ValueError:
+                bad_extra[i] = bad_extra.get(i, 0) + 1
+                val = None
+            comb.add(fd, val, weights, first=key not in merged)
         if key in merged:
             r = merged[key]
             r.impressions += int(values["impressions"])
@@ -511,6 +590,15 @@ def check(table: Table, mapping: dict[str, int | None] | None = None) -> CheckRe
                 conversions=values["conversions"],
                 revenue=values["revenue"],
             )
+    for r_key, r in merged.items():
+        r.extra = combiners[r_key].result(defs)
+    filled: dict[str, int] = {}
+    for r in merged.values():
+        for k in r.extra:
+            filled[k] = filled.get(k, 0) + 1
+    for i, n in sorted(bad_extra.items()):
+        warnings.append(f"{table.header[i]}: {n} value(s) couldn't be read and were left empty.")
+    warnings.extend(extra_warnings)
     if clicks_over_impr:
         warnings.append(f"{clicks_over_impr} row(s) have more clicks than impressions. Check the columns are matched.")
     if unknown_platforms:
@@ -519,7 +607,19 @@ def check(table: Table, mapping: dict[str, int | None] | None = None) -> CheckRe
     if combined:
         warnings.append(f"{combined} row(s) were for a campaign and day already in the file and were added together.")
     rows = sorted(merged.values(), key=lambda r: (r.day, r.client_name, r.campaign_name))
-    return CheckResult(rows, errors, warnings, len(table.rows), skipped, missing, mapping, table.header)
+    return CheckResult(
+        rows,
+        errors,
+        warnings,
+        len(table.rows),
+        skipped,
+        missing,
+        mapping,
+        table.header,
+        skip=skip,
+        extras=extras,
+        filled=filled,
+    )
 
 
 TEMPLATE_CSV = (

@@ -17,6 +17,7 @@ export function formatMetric(v: number | null | undefined, unit: Unit, currency:
     }
   }
   if (unit === "percent") return `${v.toLocaleString(locale, { maximumFractionDigits: 2 })}%`;
+  if (unit === "number") return v.toLocaleString(locale, { maximumFractionDigits: 2 });
   if (unit === "ratio") return `${v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×`;
   return v.toLocaleString(locale, { maximumFractionDigits: 2 });
 }

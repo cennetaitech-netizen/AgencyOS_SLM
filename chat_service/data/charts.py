@@ -8,27 +8,34 @@ Four kinds of chart:
 * ``number``: one figure for the date range, with the change against the same number of days just before it.
 * ``line``: a measure over time (by day, week or month), optionally one line per platform.
 * ``bar``: a measure by campaign, client or platform; the biggest ten, the rest added up as "Other".
-* ``table``: every measure by campaign, client or platform.
+* ``table``: every measure by campaign, client or platform (plus up to ten extra fields).
+
+Besides the core measures, any field in the organisation's catalogue (``data_fields``: impression share, reach, video
+views, …) can be charted. Each one adds up by its own rule: summed, a weighted or plain average, the latest value,
+or — for reach and frequency — a value only where a single campaign-day is shown.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import Date, and_, cast, func, select
+from sqlalchemy import Date, Numeric, and_, case, cast, func, select
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from chat_service.data.importer import PLATFORM_LABELS, PLATFORMS
+from chat_service.data.fields import KNOWN, FieldDef
+from chat_service.data.importer import PLATFORM_LABELS, PLATFORMS, norm
 from chat_service.data.store import DataError, NotFound, _floatify
-from chat_service.db.schema import data_campaigns, data_clients, data_daily, data_dashboards
+from chat_service.db.schema import data_campaigns, data_clients, data_daily, data_dashboards, data_fields
 from chat_service.tools.product import _derived
 from chat_service.tools.registry import Tool, ToolContext, ToolInputError
 
-Metric = Literal["spend", "impressions", "clicks", "conversions", "revenue", "ctr_pct", "cpc", "cpm", "cpa", "roas"]
+KEY = r"^[a-z0-9_]{1,64}$"
 Platform = Literal[tuple(PLATFORMS)]  # type: ignore[valid-type]
 
 # metric → (label, unit, whether a rise is good: True, False, or None for neither)
@@ -69,16 +76,25 @@ class ChartSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["number", "line", "bar", "table"]
-    metric: Metric = "spend"
+    metric: str = Field(default="spend", pattern=KEY)  # a core measure (METRICS) or a field key from the catalogue
     group: Literal["auto", "day", "week", "month", "campaign", "client", "platform"] | None = None
     split_by: Literal["platform"] | None = None
     client_id: str | None = Field(default=None, max_length=64)
     campaign_id: str | None = Field(default=None, max_length=64)
     platform: Platform | None = None
     title: str | None = Field(default=None, max_length=120)
+    fields: list[str] | None = Field(default=None, max_length=10)  # a table's extra columns
 
     @model_validator(mode="after")
     def _rules(self) -> ChartSpec:
+        if self.fields:
+            if self.kind != "table":
+                raise ValueError("only a table can have extra columns")
+            if any(not re.match(KEY, f) for f in self.fields):
+                raise ValueError("fields must be field keys")
+            self.fields = list(dict.fromkeys(f for f in self.fields if f not in METRICS)) or None
+        else:
+            self.fields = None
         if self.kind == "line":
             self.group = self.group or "auto"
             if self.group not in ("auto", "day", "week", "month"):
@@ -159,8 +175,41 @@ def _buckets(d_from: date, d_to: date, grain: str) -> list[date]:
     return out
 
 
-def _metrics(row: Any) -> dict[str, Any]:
-    return _derived(_floatify(row._mapping if hasattr(row, "_mapping") else row))
+def _xnum(v: Any) -> int | float | None:
+    if v is None:
+        return None
+    f = float(v)
+    return int(f) if f == int(f) and abs(f) < 1e15 else round(f, 4)
+
+
+def _metrics(row: Any, xs: list[FieldDef] = ()) -> dict[str, Any]:
+    """Core measures and ratios from a row of sums, plus any extra fields (labelled ``x__<key>``)."""
+    m = row._mapping if hasattr(row, "_mapping") else row
+    out = _derived(_floatify(m))
+    for fd in xs:
+        out[fd.key] = _xnum(m.get(f"x__{fd.key}"))
+    return out
+
+
+def extra_expr(fd: FieldDef) -> Any:
+    """SQL for one extra field over the rows of a group, by the field's rule. Only JSON numbers count, so a stray
+    value can never break the query."""
+    d = data_daily.c
+    raw = d.extra[fd.key]
+    is_num = func.jsonb_typeof(raw) == "number"
+    v = case((is_num, cast(raw.astext, Numeric)))
+    if fd.aggregation == "sum":
+        e = func.sum(v)
+    elif fd.aggregation == "weighted_avg":
+        w = getattr(d, fd.weight or "impressions")
+        e = func.sum(v * w) / func.nullif(func.sum(case((is_num, w))), 0)
+    elif fd.aggregation == "avg":
+        e = func.avg(v)
+    elif fd.aggregation == "last":
+        e = func.array_remove(func.array_agg(aggregate_order_by(v, d.day.desc())), None, type_=ARRAY(Numeric))[1]
+    else:  # "none": reach and frequency only make sense for a single campaign-day
+        e = case((func.count(v) == 1, func.max(v)))
+    return e.label(f"x__{fd.key}")
 
 
 def _empty_totals() -> dict[str, Any]:
@@ -191,7 +240,9 @@ class Charts:
             d_from, d_to = await self._range(conn, org_id, rng, today)
             scope = await self._scope(conn, org_id, spec)
             as_of = await conn.scalar(select(func.max(data_daily.c.updated_at)).where(data_daily.c.org_id == org_id))
-            label, unit, up_is_good = METRICS[spec.metric]
+            defs = await self.resolve(conn, org_id, [spec.metric, *(spec.fields or [])])
+            label, unit, up_is_good = _describe(spec.metric, defs)
+            xs = list(defs.values())
             out: dict[str, Any] = {
                 "kind": spec.kind,
                 "metric": spec.metric,
@@ -207,18 +258,44 @@ class Charts:
                 else None,
                 "spec": spec.model_dump(exclude_none=True, exclude={"id"} if isinstance(spec, Tile) else None),
             }
+            if spec.metric in defs:
+                out["how"] = defs[spec.metric].how()
             if spec.kind == "number":
-                out.update(await self._number(conn, org_id, spec, d_from, d_to, rng.preset))
+                out.update(await self._number(conn, org_id, spec, d_from, d_to, rng.preset, xs))
                 out["up_is_good"] = up_is_good
             elif spec.kind == "line":
-                out.update(await self._line(conn, org_id, spec, d_from, d_to))
+                out.update(await self._line(conn, org_id, spec, d_from, d_to, xs))
             elif spec.kind == "bar":
-                out.update(await self._bar(conn, org_id, spec, d_from, d_to))
+                out.update(await self._bar(conn, org_id, spec, d_from, d_to, xs))
             else:
-                out.update(await self._table(conn, org_id, spec, d_from, d_to))
-        out["title"] = spec.title or _title(spec, out.get("grain"), scope)
+                out.update(await self._table(conn, org_id, spec, d_from, d_to, xs))
+        out["title"] = spec.title or _title(spec, out.get("grain"), scope, label)
         if out.pop("_empty", False):
             out["note"] = "No results are stored for this date range."
+        return out
+
+    async def resolve(self, conn, org_id: uuid.UUID, keys: list[str]) -> dict[str, FieldDef]:
+        """The catalogue entries for the extra fields among ``keys`` (core measures need none). Unknown, hidden or
+        text fields are refused."""
+        wanted = [k for k in dict.fromkeys(keys) if k not in METRICS]
+        if not wanted:
+            return {}
+        rows = {
+            r.field_key: r
+            for r in await conn.execute(
+                select(data_fields).where(and_(data_fields.c.org_id == org_id, data_fields.c.field_key.in_(wanted)))
+            )
+        }
+        out: dict[str, FieldDef] = {}
+        for k in wanted:
+            r = rows.get(k)
+            if r is None:
+                raise NotFound(f"field {k!r} not found (use find_fields to look up field keys)")
+            if r.hidden:
+                raise DataError(f"the field {r.label!r} is hidden in the Fields list")
+            if r.unit == "text":
+                raise DataError(f"{r.label!r} is text, so it can't be charted or added up")
+            out[k] = FieldDef(r.field_key, r.label, r.unit, r.aggregation, r.weight)
         return out
 
     async def _range(self, conn, org_id: uuid.UUID, rng: RangeSpec, today: date) -> tuple[date, date]:
@@ -256,6 +333,13 @@ class Charts:
                 )
             )
             if name is None:
+                is_client = await conn.scalar(
+                    select(data_clients.c.name).where(
+                        and_(data_clients.c.org_id == org_id, data_clients.c.client_id == spec.campaign_id)
+                    )
+                )
+                if is_client is not None:  # models sometimes pass the client's ID as the campaign
+                    raise NotFound(f"{spec.campaign_id!r} is a client ID, not a campaign: pass it as client_id")
                 raise NotFound(f"campaign {spec.campaign_id!r} not found")
             parts.append(name)
         elif spec.client_id:
@@ -287,21 +371,22 @@ class Charts:
         return joined, and_(*conds)
 
     @staticmethod
-    def _sums() -> list[Any]:
-        return [func.coalesce(func.sum(getattr(data_daily.c, k)), 0).label(k) for k in SUMMED]
+    def _sums(xs: list[FieldDef] = ()) -> list[Any]:
+        core = [func.coalesce(func.sum(getattr(data_daily.c, k)), 0).label(k) for k in SUMMED]
+        return core + [extra_expr(fd) for fd in xs]
 
-    async def _totals(self, conn, org_id, spec, d_from, d_to) -> dict[str, Any]:
+    async def _totals(self, conn, org_id, spec, d_from, d_to, xs: list[FieldDef] = ()) -> dict[str, Any]:
         joined, where = self._from_where(org_id, spec, d_from, d_to)
-        return _metrics((await conn.execute(select(*self._sums()).select_from(joined).where(where))).one())
+        return _metrics((await conn.execute(select(*self._sums(xs)).select_from(joined).where(where))).one(), xs)
 
-    async def _number(self, conn, org_id, spec, d_from, d_to, preset) -> dict[str, Any]:
-        cur = await self._totals(conn, org_id, spec, d_from, d_to)
+    async def _number(self, conn, org_id, spec, d_from, d_to, preset, xs: list[FieldDef] = ()) -> dict[str, Any]:
+        cur = await self._totals(conn, org_id, spec, d_from, d_to, xs)
         out: dict[str, Any] = {"value": cur[spec.metric], "_empty": not cur["impressions"] and not cur["spend"]}
         if preset != "all":
             days = (d_to - d_from).days + 1
             p_to = d_from - timedelta(days=1)
             p_from = p_to - timedelta(days=days - 1)
-            prev = (await self._totals(conn, org_id, spec, p_from, p_to))[spec.metric]
+            prev = (await self._totals(conn, org_id, spec, p_from, p_to, xs))[spec.metric]
             v = out["value"]
             out.update(
                 previous=prev,
@@ -311,7 +396,7 @@ class Charts:
             )
         return out
 
-    async def _line(self, conn, org_id, spec, d_from, d_to) -> dict[str, Any]:
+    async def _line(self, conn, org_id, spec, d_from, d_to, xs: list[FieldDef] = ()) -> dict[str, Any]:
         days = (d_to - d_from).days + 1
         grain = spec.group if spec.group != "auto" else "day"
         if grain == "day" and days > MAX_POINTS:
@@ -323,35 +408,50 @@ class Charts:
         bucket = d.day if grain == "day" else cast(func.date_trunc(grain, d.day), Date)
         keys = [bucket.label("b")] + ([c.platform.label("s")] if spec.split_by else [])
         joined, where = self._from_where(org_id, spec, d_from, d_to)
-        rows = (await conn.execute(select(*keys, *self._sums()).select_from(joined).where(where).group_by(*keys))).all()
+        rows = (
+            await conn.execute(select(*keys, *self._sums(xs)).select_from(joined).where(where).group_by(*keys))
+        ).all()
         found: dict[str, dict[date, dict[str, Any]]] = {}
         for r in rows:
             b = r.b if isinstance(r.b, date) and not isinstance(r.b, datetime) else r.b.date()
-            found.setdefault(r.s if spec.split_by else spec.metric, {})[b] = _metrics(r)
+            found.setdefault(r.s if spec.split_by else spec.metric, {})[b] = _metrics(r, xs)
         zero = _derived(_empty_totals())  # a day with nothing stored: 0 spend, no CPA
+        for fd in xs:  # an extra field: 0 if it adds up, otherwise no value
+            zero[fd.key] = 0 if fd.aggregation == "sum" else None
         if spec.split_by:
             order = [p for p in PLATFORMS if p in found]
             names = {p: PLATFORM_LABELS[p] for p in order}
         else:
+            label = _describe(spec.metric, {fd.key: fd for fd in xs})[0]
             order = [spec.metric]
-            names = {spec.metric: METRICS[spec.metric][0]}
+            names = {spec.metric: label}
         series = [
             {"key": k, "name": names[k], "values": [found.get(k, {}).get(b, zero)[spec.metric] for b in buckets]}
             for k in order
-        ] or [{"key": spec.metric, "name": METRICS[spec.metric][0], "values": [zero[spec.metric] for _ in buckets]}]
+        ] or [
+            {
+                "key": spec.metric,
+                "name": _describe(spec.metric, {fd.key: fd for fd in xs})[0],
+                "values": [zero[spec.metric] for _ in buckets],
+            }
+        ]
         return {"grain": grain, "x": [b.isoformat() for b in buckets], "series": series, "_empty": not rows}
 
-    async def _grouped(self, conn, org_id, spec, d_from, d_to) -> list[dict[str, Any]]:
+    @staticmethod
+    def _group_cols(group: str) -> tuple[Any, Any]:
         c, cl = data_campaigns.c, data_clients.c
-        key, name = {
+        return {
             "campaign": (c.campaign_id, c.name),
             "client": (c.client_id, func.coalesce(cl.name, c.client_id)),
             "platform": (c.platform, c.platform),
-        }[spec.group]
+        }[group]
+
+    async def _grouped(self, conn, org_id, spec, d_from, d_to, xs: list[FieldDef] = ()) -> list[dict[str, Any]]:
+        key, name = self._group_cols(spec.group)
         joined, where = self._from_where(org_id, spec, d_from, d_to)
         rows = (
             await conn.execute(
-                select(key.label("k"), name.label("n"), *self._sums())
+                select(key.label("k"), name.label("n"), *self._sums(xs))
                 .select_from(joined)
                 .where(where)
                 .group_by(key, name)
@@ -363,38 +463,154 @@ class Charts:
                 "key": r.k,
                 "name": PLATFORM_LABELS.get(r.n, r.n) if spec.group == "platform" else r.n,
                 "raw": _floatify(r._mapping),
+                "m": _metrics(r, xs),
             }
             for r in rows
         ]
 
     @staticmethod
     def _sort(items: list[dict[str, Any]], metric: str) -> list[dict[str, Any]]:
-        for it in items:
-            it["m"] = _derived(it["raw"])
         return sorted(items, key=lambda it: (it["m"][metric] is None, -(it["m"][metric] or 0), it["name"]))
 
-    async def _bar(self, conn, org_id, spec, d_from, d_to) -> dict[str, Any]:
-        items = self._sort(await self._grouped(conn, org_id, spec, d_from, d_to), spec.metric)
+    async def _bar(self, conn, org_id, spec, d_from, d_to, xs: list[FieldDef] = ()) -> dict[str, Any]:
+        items = self._sort(await self._grouped(conn, org_id, spec, d_from, d_to, xs), spec.metric)
         bars = [{"key": it["key"], "name": it["name"], "value": it["m"][spec.metric]} for it in items[:MAX_BARS]]
         rest = items[MAX_BARS:]
         if rest:
-            raw = {k: sum(it["raw"][k] for it in rest) for k in SUMMED}
-            bars.append(
-                {"key": "__other__", "name": f"Other ({len(rest)})", "value": _derived(raw)[spec.metric], "other": True}
-            )
+            if spec.metric in METRICS:
+                raw = {k: sum(it["raw"][k] for it in rest) for k in SUMMED}
+                other = _derived(raw)[spec.metric]
+            else:  # an extra field's rule needs the rows themselves (a weighted average can't be re-added)
+                key, _ = self._group_cols(spec.group)
+                joined, where = self._from_where(org_id, spec, d_from, d_to)
+                fd = next(f for f in xs if f.key == spec.metric)
+                top = [it["key"] for it in items[:MAX_BARS]]
+                other = _xnum(
+                    await conn.scalar(select(extra_expr(fd)).select_from(joined).where(and_(where, key.notin_(top))))
+                )
+            bars.append({"key": "__other__", "name": f"Other ({len(rest)})", "value": other, "other": True})
         return {"bars": bars, "_empty": not items}
 
-    async def _table(self, conn, org_id, spec, d_from, d_to) -> dict[str, Any]:
-        items = self._sort(await self._grouped(conn, org_id, spec, d_from, d_to), "spend")
-        totals = await self._totals(conn, org_id, spec, d_from, d_to)
+    async def _table(self, conn, org_id, spec, d_from, d_to, xs: list[FieldDef] = ()) -> dict[str, Any]:
+        items = self._sort(await self._grouped(conn, org_id, spec, d_from, d_to, xs), "spend")
+        totals = await self._totals(conn, org_id, spec, d_from, d_to, xs)
+        extra = [fd for fd in xs if fd.key in (spec.fields or [])]
         out = {
-            "columns": list(METRICS),
+            "columns": list(METRICS) + [fd.key for fd in extra],
+            "column_labels": {fd.key: fd.label for fd in extra},
+            "column_units": {fd.key: fd.unit for fd in extra},
             "rows": [{"key": it["key"], "name": it["name"], **it["m"]} for it in items[:MAX_TABLE_ROWS]],
             "totals": totals,
             "_empty": not items,
         }
         if len(items) > MAX_TABLE_ROWS:
             out["rows_truncated"] = True
+        return out
+
+    # ------------------------------------------------------------------ fields for the chat
+
+    async def find_fields(self, org_id: uuid.UUID, query: str = "", limit: int = 25) -> dict[str, Any]:
+        """Catalogue fields whose name, key, file headers or platforms match the query words (all of them)."""
+        async with self.db.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(data_fields).where(and_(data_fields.c.org_id == org_id, data_fields.c.hidden.is_(False)))
+                )
+            ).all()
+        words = norm(query).split()
+        synonyms: dict[str, list[str]] = {}  # the platforms' other names for a known field ("impression share")
+        for name, fd in KNOWN.items():
+            synonyms.setdefault(fd.key, []).append(name)
+
+        def text(r: Any) -> str:
+            parts = [r.label, r.field_key.replace("_", " "), *(r.aliases or []), *(r.platforms or [])]
+            return norm(" ".join(parts + synonyms.get(r.field_key, [])))
+
+        hits = [r for r in rows if all(w in text(r) for w in words)]
+        hits.sort(key=lambda r: (not any(w in norm(r.label) for w in words), r.label.lower()))
+        core = [k for k in METRICS if all(w in norm(f"{k.replace('_', ' ')} {METRICS[k][0]}") for w in words)]
+        return {
+            "fields": [
+                {
+                    "key": r.field_key,
+                    "label": r.label,
+                    "unit": r.unit,
+                    "how_it_adds_up": FieldDef(r.field_key, r.label, r.unit, r.aggregation, r.weight).how(),
+                    "platforms": r.platforms,
+                }
+                for r in hits[:limit]
+            ],
+            "matches": len(hits),
+            "fields_in_catalogue": len(rows),
+            "core_measures_matching": core,
+            **({} if rows else {"note": "Only the core measures are stored; no other columns have been imported."}),
+        }
+
+    async def metrics(
+        self,
+        org_id: uuid.UUID,
+        keys: list[str],
+        rng: RangeSpec,
+        *,
+        currency: str,
+        today: date,
+        breakdown: str = "none",
+        client_id: str | None = None,
+        campaign_id: str | None = None,
+        platform: str | None = None,
+    ) -> dict[str, Any]:
+        """Any fields (core or extra) for a date range, optionally by campaign, client, platform or day."""
+        spec = ChartSpec(kind="number", client_id=client_id, campaign_id=campaign_id, platform=platform)
+        async with self.db.connect() as conn:
+            d_from, d_to = await self._range(conn, org_id, rng, today)
+            scope = await self._scope(conn, org_id, spec)
+            defs = await self.resolve(conn, org_id, keys)
+            xs = list(defs.values())
+            as_of = await conn.scalar(select(func.max(data_daily.c.updated_at)).where(data_daily.c.org_id == org_id))
+            totals = await self._totals(conn, org_id, spec, d_from, d_to, xs)
+            rows: list[dict[str, Any]] = []
+            truncated = False
+            if breakdown == "day":
+                joined, where = self._from_where(org_id, spec, d_from, d_to)
+                res = (
+                    await conn.execute(
+                        select(data_daily.c.day.label("k"), *self._sums(xs))
+                        .select_from(joined)
+                        .where(where)
+                        .group_by(data_daily.c.day)
+                        .order_by(data_daily.c.day)
+                    )
+                ).all()
+                rows = [{"day": r.k.isoformat(), **{k: _metrics(r, xs)[k] for k in keys}} for r in res]
+            elif breakdown in ("campaign", "client", "platform"):
+                items = self._sort(
+                    await self._grouped(conn, org_id, spec.model_copy(update={"group": breakdown}), d_from, d_to, xs),
+                    "spend",
+                )
+                rows = [{breakdown: it["name"], **{k: it["m"][k] for k in keys}} for it in items]
+            if len(rows) > MAX_POINTS:
+                rows, truncated = rows[:MAX_POINTS], True
+        out: dict[str, Any] = {
+            "data_as_of": as_of.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z") if as_of else None,
+            "currency": currency,
+            "date_range": {"from": d_from.isoformat(), "to": d_to.isoformat()},
+            "scope": scope or "all clients",
+            "fields": [
+                {
+                    "key": k,
+                    "label": _describe(k, defs)[0],
+                    "unit": _describe(k, defs)[1],
+                    "how_it_adds_up": defs[k].how() if k in defs else "from the totals",
+                }
+                for k in keys
+            ],
+            "totals": {k: totals[k] for k in keys},
+            "rows": rows,
+        }
+        if truncated:
+            out["rows_truncated"] = True
+        if not totals["impressions"] and not totals["spend"]:
+            out["note"] = "No results are stored for this date range."
         return out
 
     # ------------------------------------------------------------------ dashboards
@@ -552,8 +768,15 @@ STARTER_TILES: list[dict[str, Any]] = [
 ]
 
 
-def _title(spec: ChartSpec, grain: str | None, scope: str | None) -> str:
-    label = METRICS[spec.metric][0]
+def _describe(metric: str, defs: dict[str, FieldDef]) -> tuple[str, str, bool | None]:
+    """(label, unit, whether a rise is good) for a core measure or an extra field."""
+    if metric in METRICS:
+        return METRICS[metric]
+    fd = defs[metric]
+    return fd.label, fd.unit, None
+
+
+def _title(spec: ChartSpec, grain: str | None, scope: str | None, label: str) -> str:
     if spec.kind == "number":
         title = label
     elif spec.kind == "line":
@@ -581,7 +804,8 @@ def chart_tool(charts: Charts) -> Tool:
         try:
             return await charts.run(ctx.org_id, spec, rng, currency=ctx.org_currency, today=org_today(ctx.org_timezone))
         except DataError as exc:
-            raise ToolInputError(f"{exc} (use list_clients / list_campaigns)") from exc
+            hint = "" if "field" in str(exc) else " (use list_clients / list_campaigns)"
+            raise ToolInputError(f"{exc}{hint}") from exc
 
     return Tool(
         name="show_chart",
@@ -599,7 +823,11 @@ def chart_tool(charts: Charts) -> Tool:
             "type": "object",
             "properties": {
                 "kind": {"type": "string", "enum": ["line", "bar", "number"]},
-                "metric": {"type": "string", "enum": list(METRICS)},
+                "metric": {
+                    "type": "string",
+                    "pattern": KEY,
+                    "description": "A core measure (" + ", ".join(METRICS) + ") or a field key from find_fields.",
+                },
                 "group": {"type": "string", "enum": ["day", "week", "month", "campaign", "client", "platform"]},
                 "split_by": {"type": "string", "enum": ["platform"]},
                 "client_id": {"type": "string"},
@@ -616,4 +844,94 @@ def chart_tool(charts: Charts) -> Tool:
     )
 
 
-__all__ = ["METRICS", "ChartSpec", "Charts", "DashboardFilters", "RangeSpec", "Tile", "chart_tool", "first_error"]
+def field_tools(charts: Charts) -> list[Tool]:
+    """find_fields and get_metrics: the chat's way into every column the organisation has imported."""
+    date_prop = {"type": "string", "format": "date", "pattern": r"^\d{4}-\d{2}-\d{2}$"}
+
+    async def find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await charts.find_fields(ctx.org_id, args.get("query") or "")
+
+    async def get(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rng = RangeSpec(preset="custom", date_from=args["date_from"], date_to=args["date_to"])
+        except ValidationError as exc:
+            raise ToolInputError(first_error(exc)) from exc
+        try:
+            return await charts.metrics(
+                ctx.org_id,
+                list(dict.fromkeys(args["fields"])),
+                rng,
+                currency=ctx.org_currency,
+                today=org_today(ctx.org_timezone),
+                breakdown=args.get("breakdown") or "none",
+                client_id=args.get("client_id"),
+                campaign_id=args.get("campaign_id"),
+                platform=args.get("platform"),
+            )
+        except DataError as exc:
+            hint = "" if "field" in str(exc) else " (use list_clients / list_campaigns)"
+            raise ToolInputError(f"{exc}{hint}") from exc
+
+    return [
+        Tool(
+            name="find_fields",
+            label="Looking up the available fields",
+            group="reporting",
+            description=(
+                "Search the fields stored for this organisation beyond the core measures: every column imported "
+                "from the ad platforms (impression share, reach, frequency, video views, quality score, leads, "
+                "landing page views, …). Returns field keys for get_metrics and show_chart, and how each adds up. "
+                "Search here before saying a figure isn't available."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"query": {"type": "string", "maxLength": 100}},
+                "additionalProperties": False,
+            },
+            handler=find,
+        ),
+        Tool(
+            name="get_metrics",
+            label="Looking up the figures",
+            group="reporting",
+            description=(
+                "Figures for any fields (core measures or keys from find_fields) over a date range, for all "
+                "clients or one client, campaign or platform; optionally by campaign, client, platform or day. "
+                "Each field is combined by its own rule (summed, weighted average, latest value, or not "
+                "combinable across days, like reach)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "fields": {
+                        "type": "array",
+                        "items": {"type": "string", "pattern": KEY},
+                        "minItems": 1,
+                        "maxItems": 10,
+                    },
+                    "date_from": date_prop,
+                    "date_to": date_prop,
+                    "client_id": {"type": "string"},
+                    "campaign_id": {"type": "string"},
+                    "platform": {"type": "string", "enum": list(PLATFORMS)},
+                    "breakdown": {"type": "string", "enum": ["none", "campaign", "client", "platform", "day"]},
+                },
+                "required": ["fields", "date_from", "date_to"],
+                "additionalProperties": False,
+            },
+            handler=get,
+        ),
+    ]
+
+
+__all__ = [
+    "METRICS",
+    "ChartSpec",
+    "Charts",
+    "DashboardFilters",
+    "RangeSpec",
+    "Tile",
+    "chart_tool",
+    "field_tools",
+    "first_error",
+]

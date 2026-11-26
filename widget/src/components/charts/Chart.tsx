@@ -98,8 +98,16 @@ export function BarChart({ data }: { data: ChartData }) {
 
 /** The same figures as rows and columns (every chart has one). */
 export function ChartTable({ data }: { data: ChartData }) {
-  const fmt = (v: number | null | undefined, metric: ChartMetric = data.metric) =>
-    formatMetric(v, METRIC_UNITS[metric], data.currency);
+  // Core measures have fixed units; extra fields bring theirs (a table's extra columns, or the chart's own measure).
+  const unitOf = (metric: string): ChartData["unit"] => {
+    const core = METRIC_UNITS[metric as ChartMetric];
+    if (core) return core;
+    const extra = data.column_units?.[metric];
+    if (extra && extra !== "text") return extra;
+    return metric === data.metric ? data.unit : "number";
+  };
+  const fmt = (v: number | string | null | undefined, metric: string = data.metric) =>
+    typeof v === "string" ? v : formatMetric(v, unitOf(metric), data.currency);
   if (data.kind === "line") {
     const series = data.series ?? [];
     return (
@@ -161,7 +169,7 @@ export function ChartTable({ data }: { data: ChartData }) {
               <th scope="col">{GROUP_HEADINGS[data.spec.group ?? "campaign"]}</th>
               {cols.map((c) => (
                 <th key={c} scope="col">
-                  {METRIC_LABELS[c]}
+                  {METRIC_LABELS[c as ChartMetric] ?? data.column_labels?.[c] ?? c}
                 </th>
               ))}
             </tr>

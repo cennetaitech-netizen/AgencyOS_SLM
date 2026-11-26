@@ -310,11 +310,17 @@ export interface ImportPreview {
   errors_total: number;
   warnings: string[];
   sample: ({ date: string; client: string | null; campaign: string; platform: string | null } & DailyMetrics)[];
+  /** Every other column, kept as an extra field. */
+  extra_fields?: ExtraFieldPreview[];
+  /** Columns the user chose not to keep. */
+  skipped_columns?: string[];
   imported?: {
     daily_rows: number;
     new_clients: number;
     new_campaigns: number;
     rows_rejected: number;
+    extra_fields?: number;
+    new_fields?: number;
     client_name: string | null;
     platform: string | null;
   };
@@ -344,7 +350,10 @@ export type RangePreset = "last_7_days" | "last_30_days" | "last_90_days" | "thi
 /** What to chart (the date range is separate: a dashboard's range applies to all its tiles). */
 export interface ChartSpec {
   kind: ChartKind;
-  metric?: ChartMetric;
+  /** A core measure or an extra field's key. */
+  metric?: ChartMetric | string;
+  /** A table's extra columns (field keys, up to 10). */
+  fields?: string[];
   group?: ChartGroup;
   split_by?: "platform";
   client_id?: string;
@@ -366,9 +375,11 @@ export interface RangeSpec {
 export interface ChartData {
   kind: ChartKind;
   title: string;
-  metric: ChartMetric;
+  metric: ChartMetric | string;
   metric_label: string;
-  unit: "money" | "count" | "percent" | "ratio";
+  unit: "money" | "count" | "number" | "percent" | "ratio";
+  /** How an extra field adds up ("average weighted by impressions"). */
+  how?: string;
   currency: string;
   date_from: string;
   date_to: string;
@@ -391,9 +402,11 @@ export interface ChartData {
   // bar
   bars?: { key: string; name: string; value: number | null; other?: boolean }[];
   // table
-  columns?: ChartMetric[];
-  rows?: ({ key: string; name: string } & Partial<Record<ChartMetric, number | null>>)[];
-  totals?: Partial<Record<ChartMetric, number | null>>;
+  columns?: string[];
+  column_labels?: Record<string, string>;
+  column_units?: Record<string, FieldUnit>;
+  rows?: ({ key: string; name: string } & Record<string, number | string | null>)[];
+  totals?: Record<string, number | null>;
   rows_truncated?: boolean;
 }
 
@@ -415,4 +428,56 @@ export interface DashboardSummary {
   name: string;
   tiles: number;
   updated_at: string;
+}
+
+// ------------------------------------------------------------------ the field catalogue (every imported column)
+
+export type FieldUnit = "money" | "count" | "number" | "percent" | "text";
+export type FieldAggregation = "sum" | "weighted_avg" | "avg" | "last" | "none";
+export type FieldWeight = "impressions" | "clicks" | "conversions" | "spend";
+
+export interface ExtraFieldPreview {
+  column: string;
+  key: string;
+  label: string;
+  unit: FieldUnit;
+  aggregation: FieldAggregation;
+  weight: FieldWeight | null;
+  how: string;
+  /** Rows with a value. */
+  filled: number;
+  /** Not yet in the organisation's field list. */
+  new: boolean;
+}
+
+export interface CatalogueField {
+  key: string;
+  label: string;
+  unit: FieldUnit;
+  aggregation: FieldAggregation;
+  weight: FieldWeight | null;
+  how: string;
+  platforms: string[];
+  aliases: string[];
+  description: string | null;
+  hidden: boolean;
+  core: false;
+  updated_at: string;
+}
+
+export interface CoreField {
+  key: string;
+  label: string;
+  unit: string;
+  how: string;
+  core: true;
+}
+
+export interface FieldChanges {
+  label?: string;
+  unit?: FieldUnit;
+  aggregation?: FieldAggregation;
+  weight?: FieldWeight | null;
+  description?: string | null;
+  hidden?: boolean;
 }

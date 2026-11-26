@@ -29,6 +29,9 @@ import type {
   DataSummary,
   ImportHistoryItem,
   ImportPreview,
+  CatalogueField,
+  CoreField,
+  FieldChanges,
   ChartData,
   ChartSpec,
   Dashboard,
@@ -281,8 +284,13 @@ export class ChatApiClient {
     }
     return resp.json() as Promise<ImportPreview>;
   }
-  remapImport(importId: string, mapping: Partial<Record<DataField, string | null>>) {
-    return this.request<ImportPreview>("PUT", `/chat/data/imports/${importId}/mapping`, { mapping });
+  /** Change matched columns; skipColumns / keepColumns choose which extra columns are kept. */
+  remapImport(
+    importId: string,
+    mapping: Partial<Record<DataField, string | null>>,
+    columns: { skip_columns?: string[]; keep_columns?: string[] } = {},
+  ) {
+    return this.request<ImportPreview>("PUT", `/chat/data/imports/${importId}/mapping`, { mapping, ...columns });
   }
   commitImport(importId: string, fill: { client_name?: string; platform?: string }) {
     return this.request<ImportPreview>("POST", `/chat/data/imports/${importId}/commit`, fill);
@@ -301,6 +309,15 @@ export class ChatApiClient {
   }
   importTemplateCsv() {
     return this.request<string>("GET", "/chat/data/template.csv");
+  }
+
+  // ---------------------------------------------------------------- the field catalogue
+
+  listFields() {
+    return this.request<{ core: CoreField[]; fields: CatalogueField[]; can_edit: boolean }>("GET", "/chat/data/fields");
+  }
+  updateField(key: string, changes: FieldChanges) {
+    return this.request<CatalogueField>("PATCH", `/chat/data/fields/${encodeURIComponent(key)}`, changes);
   }
 
   // ---------------------------------------------------------------- charts and dashboards

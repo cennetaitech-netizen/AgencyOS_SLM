@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { ChatApiClient } from "../api/client";
 import type {
+  CatalogueField,
   ChartData,
   ChartGroup,
   ChartKind,
@@ -441,7 +442,17 @@ function AddTile({
 }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<ChartKind>("line");
-  const [metric, setMetric] = useState<ChartMetric>("spend");
+  const [metric, setMetric] = useState<string>("spend");
+  const [extraCols, setExtraCols] = useState<string[]>([]);
+  // Every number field kept from imports can be charted too (text fields can't be added up).
+  const [extras, setExtras] = useState<CatalogueField[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    client
+      .listFields()
+      .then((r) => setExtras(r.fields.filter((f) => f.unit !== "text" && !f.hidden)))
+      .catch(() => undefined);
+  }, [client, open]);
   const [group, setGroup] = useState<ChartGroup>("auto");
   const [split, setSplit] = useState(false);
   const [clientId, setClientId] = useState("");
@@ -458,6 +469,7 @@ function AddTile({
     e.preventDefault();
     const spec: ChartSpec = { kind };
     if (kind !== "table") spec.metric = metric;
+    if (kind === "table" && extraCols.length) spec.fields = extraCols.slice(0, 10);
     if (kind !== "number") spec.group = group;
     if (split) spec.split_by = "platform";
     if (clientId) spec.client_id = clientId;
@@ -498,12 +510,23 @@ function AddTile({
         {kind !== "table" && (
           <label>
             Measure
-            <select value={metric} onChange={(e) => setMetric(e.target.value as ChartMetric)}>
-              {(Object.keys(METRIC_LABELS) as ChartMetric[]).map((m) => (
-                <option key={m} value={m}>
-                  {METRIC_LABELS[m]}
-                </option>
-              ))}
+            <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+              <optgroup label="Core measures">
+                {(Object.keys(METRIC_LABELS) as ChartMetric[]).map((m) => (
+                  <option key={m} value={m}>
+                    {METRIC_LABELS[m]}
+                  </option>
+                ))}
+              </optgroup>
+              {extras.length > 0 && (
+                <optgroup label="Other fields from your imports">
+                  {extras.map((f) => (
+                    <option key={f.key} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
         )}
@@ -514,6 +537,23 @@ function AddTile({
               {(kind === "line" ? TIME_GROUPS : CATEGORY_GROUPS).map(([v, l]) => (
                 <option key={v} value={v}>
                   {l}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {kind === "table" && extras.length > 0 && (
+          <label>
+            Extra columns (up to 10)
+            <select
+              multiple
+              size={Math.min(6, extras.length)}
+              value={extraCols}
+              onChange={(e) => setExtraCols(Array.from(e.target.selectedOptions, (o) => o.value).slice(0, 10))}
+            >
+              {extras.map((f) => (
+                <option key={f.key} value={f.key}>
+                  {f.label}
                 </option>
               ))}
             </select>

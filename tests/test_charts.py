@@ -80,6 +80,9 @@ async def test_number_line_bar_and_table(make_app):
     c, _ = await make_app()
     h = who(uuid.uuid4())
     clients = await load(c, h)
+    # A client's ID given as the campaign gets an error that says so (models sometimes mix them up).
+    mixed = await query(c, h, {"kind": "number", "campaign_id": clients["Acme Foods"]}, status=404)
+    assert "is a client ID" in mixed["detail"]
 
     n = await query(c, h, {"kind": "number", "metric": "spend"}, custom("2026-11-02", "2026-11-03"))
     assert (n["value"], n["previous"]) == (3900, 1500)  # 11–2 and 11–3 against 11–1 alone
@@ -153,7 +156,7 @@ async def test_bad_charts_are_refused(make_app):
     h = who(uuid.uuid4())
     await query(c, h, {"kind": "bar", "group": "day"}, status=422)
     await query(c, h, {"kind": "bar", "split_by": "platform"}, status=422)
-    await query(c, h, {"kind": "number", "metric": "frequency"}, status=422)
+    await query(c, h, {"kind": "number", "metric": "frequency"}, status=404)  # not a field this org has
     await query(c, h, {"kind": "number"}, custom("2026-11-05", "2026-11-01"), status=422)
     await query(c, h, {"kind": "number", "client_id": "cl_nobody"}, status=404)
     empty = await query(c, h, {"kind": "number"})

@@ -58,7 +58,33 @@ class DailyBody(BaseModel):
 
 
 class MappingBody(BaseModel):
-    mapping: dict[str, str | None]
+    mapping: dict[str, str | None] = Field(default_factory=dict)
+    skip_columns: list[str] | None = Field(default=None, max_length=1000)  # extra columns not to keep
+    keep_columns: list[str] | None = Field(default=None, max_length=1000)  # skipped columns to keep again
+
+
+class FieldUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=200)
+    unit: Literal["money", "count", "number", "percent", "text"] | None = None
+    aggregation: Literal["sum", "weighted_avg", "avg", "last", "none"] | None = None
+    weight: Literal["impressions", "clicks", "conversions", "spend"] | None = None
+    description: str | None = Field(default=None, max_length=1000)
+    hidden: bool | None = None
+
+
+# The core measures: fixed columns, the same for every organisation. Ratios are worked out from their totals.
+CORE_FIELDS = [
+    {"key": "spend", "label": "Spend", "unit": "money", "how": "added up"},
+    {"key": "impressions", "label": "Impressions", "unit": "count", "how": "added up"},
+    {"key": "clicks", "label": "Clicks", "unit": "count", "how": "added up"},
+    {"key": "conversions", "label": "Conversions", "unit": "count", "how": "added up"},
+    {"key": "revenue", "label": "Revenue", "unit": "money", "how": "added up"},
+    {"key": "ctr_pct", "label": "CTR", "unit": "percent", "how": "clicks ÷ impressions, from the totals"},
+    {"key": "cpc", "label": "CPC", "unit": "money", "how": "spend ÷ clicks, from the totals"},
+    {"key": "cpm", "label": "CPM", "unit": "money", "how": "spend ÷ impressions × 1,000, from the totals"},
+    {"key": "cpa", "label": "CPA", "unit": "money", "how": "spend ÷ conversions, from the totals"},
+    {"key": "roas", "label": "ROAS", "unit": "number", "how": "revenue ÷ spend, from the totals"},
+]
 
 
 class CommitBody(BaseModel):
@@ -237,7 +263,7 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         unknown = set(body.mapping) - set(FIELDS)
         if unknown:
             raise HTTPException(422, f"unknown fields: {', '.join(sorted(unknown))}")
-        return await svc.data.remap_import(p.org_id, import_id, body.mapping)
+        return await svc.data.remap_import(p.org_id, import_id, body.mapping, body.skip_columns, body.keep_columns)
 
     @app.post("/chat/data/imports/{import_id}/commit", dependencies=[audited("data_import_committed", "self")])
     @_errors
@@ -251,3 +277,18 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
     async def data_import_discard(import_id: uuid.UUID, p: Principal = Depends(editor), svc=Depends(services)):
         await svc.data.discard_import(p.org_id, import_id)
         return {"discarded": True}
+
+    # ------------------------------------------------------------------ the field catalogue
+
+    @app.get("/chat/data/fields")
+    async def data_fields(p: Principal = Depends(principal), svc=Depends(services)):
+        return {
+            "core": [{**f, "core": True} for f in CORE_FIELDS],
+            "fields": await svc.data.list_fields(p.org_id),
+            "can_edit": can_edit(p, svc),
+        }
+
+    @app.patch("/chat/data/fields/{key}", dependencies=[audited("data_field_updated", "self")])
+    @_errors
+    async def data_field_update(key: str, body: FieldUpdate, p: Principal = Depends(editor), svc=Depends(services)):
+        return await svc.data.update_field(p.org_id, key, body.model_dump(exclude_unset=True))

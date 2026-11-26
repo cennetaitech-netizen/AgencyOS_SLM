@@ -41,9 +41,11 @@ def build_registry(
     from chat_service.data.store import StoreProductAPI  # local import: avoids an import cycle
 
     if isinstance(product_api, StoreProductAPI):  # charts read the organisation's stored data (the Data tab)
-        from chat_service.data.charts import Charts, chart_tool
+        from chat_service.data.charts import Charts, chart_tool, field_tools
 
-        registry.register(chart_tool(Charts(product_api.store.db)))
+        charts = Charts(product_api.store.db)
+        for tool in [chart_tool(charts), *field_tools(charts)]:
+            registry.register(tool)
     if include_actions:
         for tool in action_tools(ACTION_SPECS):
             registry.register(tool)

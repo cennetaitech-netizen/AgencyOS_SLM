@@ -515,6 +515,7 @@ data_daily = Table(
     Column("conversions", Numeric(18, 2), nullable=False, server_default="0"),
     Column("revenue", Numeric(18, 2), nullable=False, server_default="0"),
     Column("import_id", UUID(as_uuid=True), nullable=True),  # the import that last wrote this row, if any
+    Column("extra", JSONB, nullable=True),  # every other column from the export: {field_key: value} (data_fields)
     _ts("updated_at"),
     CheckConstraint(
         "impressions >= 0 AND clicks >= 0 AND spend >= 0 AND conversions >= 0 AND revenue >= 0",
@@ -561,4 +562,24 @@ data_dashboards = Table(
     Column("created_by", UUID(as_uuid=True), nullable=True),
     _ts("created_at"),
     _ts("updated_at"),
+)
+
+
+data_fields = Table(
+    "data_fields",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("field_key", String(64), primary_key=True),
+    Column("label", String(200), nullable=False),
+    Column("unit", String(8), nullable=False),  # money | count | number | percent | text
+    Column("aggregation", String(16), nullable=False),  # sum | weighted_avg | avg | last | none
+    Column("weight", String(16), nullable=True),  # weighted_avg: impressions | clicks | conversions | spend
+    Column("platforms", JSONB, nullable=False),  # platforms whose rows carried it
+    Column("aliases", JSONB, nullable=False),  # file headers seen for it
+    Column("description", Text, nullable=True),
+    Column("hidden", Boolean, nullable=False, server_default="false"),
+    _ts("created_at"),
+    _ts("updated_at"),
+    CheckConstraint("unit IN ('money','count','number','percent','text')", name="unit_valid"),
+    CheckConstraint("aggregation IN ('sum','weighted_avg','avg','last','none')", name="aggregation_valid"),
 )
