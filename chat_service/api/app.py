@@ -16,6 +16,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Date, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from chat_service.accounts.dev_idp import DevIdP
+from chat_service.accounts.oidc import OIDCClient
+from chat_service.accounts.provider import SessionAuthProvider
+from chat_service.accounts.store import AccountStore
 from chat_service.actions.service import ActionService
 from chat_service.analytics.events import LogAnalyticsSink
 from chat_service.api.auth import AuthProvider, DevAuthProvider, InviteAuthProvider, ProductAuthProvider
@@ -94,7 +98,7 @@ class Services:
         db: AsyncEngine,
         model: ModelClient,
         product_api: ProductAPI | None,
-        auth: AuthProvider,
+        auth: AuthProvider | None,
         payments: PaymentProvider,
     ) -> None:
         self.settings = settings
@@ -106,6 +110,15 @@ class Services:
         self.cipher = FieldCipher(settings.data_encryption_keys)
         self.conversations = ConversationStore(db, self.cipher)
         self.orgs = OrgSettingsStore(db)
+        self.accounts: AccountStore | None = None
+        self.dev_idp: DevIdP | None = None
+        if settings.auth_provider == "accounts":
+            self.accounts = AccountStore(db, self.cipher)
+            auth = auth or SessionAuthProvider(self.accounts, settings)
+            if settings.dev_idp and settings.env in ("dev", "test"):
+                self.dev_idp = DevIdP()
+        self.oidc = OIDCClient()
+        assert auth is not None
         self.auth = auth
         self.payments = payments
         self.notifier = LogNotifier()  # TODO(Phase 6): product email / in-app notifications
@@ -158,13 +171,15 @@ def _default_model(settings: Settings, db: AsyncEngine) -> ModelClient:
     return ModelRouter(RolloutStore(db, settings.model_name), {n: _client_for(settings, n) for n in names})
 
 
-def _default_auth(settings: Settings) -> AuthProvider:
+def _default_auth(settings: Settings) -> AuthProvider | None:
     if settings.auth_provider == "dev":
         if settings.env not in ("dev", "test"):
             raise RuntimeError("dev auth is only allowed in dev/test environments")
         return DevAuthProvider()
     if settings.auth_provider == "invite":
         return InviteAuthProvider(settings.invite_secret)
+    if settings.auth_provider == "accounts":
+        return None  # built with the database in Services
     return ProductAuthProvider(settings.product_api_base_url)
 
 
@@ -215,7 +230,7 @@ def create_app(
             allow_origins=settings.cors_allowed_origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Org-Id", "X-AOS-Request"],
         )
     app.add_middleware(HttpMetricsMiddleware)
     app.add_middleware(
@@ -647,6 +662,11 @@ def create_app(
     from chat_service.api.routes_charts import register_chart_routes
 
     register_chart_routes(app, services, principal, audited)
+    from chat_service.accounts.dev_idp import register_dev_idp
+    from chat_service.accounts.routes import register_account_routes
+
+    register_account_routes(app, services, principal, require_role, audited)
+    register_dev_idp(app, services)
 
     # ------------------------------------------------------------------ test site (invite links)
 

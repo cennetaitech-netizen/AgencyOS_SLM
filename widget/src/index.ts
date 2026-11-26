@@ -8,6 +8,8 @@ export { BillingPage, type BillingPageProps } from "./components/BillingPage";
 export { DataPage, type DataPageProps } from "./components/DataPage";
 export { DashboardsPage, type DashboardsPageProps } from "./components/DashboardsPage";
 export { ChartCard, type ChartCardProps } from "./components/charts/Chart";
+export { ChangePassword, RequestAccess, SignIn, type SignInProps } from "./components/accounts/SignIn";
+export { AgenciesPage, TeamPage, type TeamPageProps } from "./components/accounts/TeamPage";
 export { FEEDBACK_REASONS } from "./components/MessageView";
 export { useChat } from "./hooks/useChat";
 export type * from "./types";

@@ -1,6 +1,7 @@
 /* AgencyOS Assistant widget. Override the --aos-* variables to match the product's design system. */
 .aos-panel,
-.aos-billing {
+.aos-billing,
+.aos-signin {
   --aos-bg: #ffffff;
   --aos-surface: #f6f7f9;
   --aos-border: #e1e4ea;
@@ -31,7 +32,8 @@
 }
 @media (prefers-color-scheme: dark) {
   .aos-panel:not([data-theme="light"]),
-  .aos-billing:not([data-theme="light"]) {
+  .aos-billing:not([data-theme="light"]),
+  .aos-signin:not([data-theme="light"]) {
     --aos-bg: #15181e;
     --aos-surface: #1d2129;
     --aos-border: #2e3440;
@@ -304,3 +306,18 @@
 .aos-field--search { max-width: 360px; margin-top: 12px; }
 .aos-data-fields tr.is-hidden th, .aos-data-fields tr.is-hidden td { opacity: 0.6; }
 .aos-data-fields td, .aos-data-fields th { vertical-align: top; }
+
+/* ------------------------------------------------------------------ sign-in and team */
+.aos-signin { max-width: 420px; margin: 8vh auto 0; padding: 24px; border: 1px solid var(--aos-border); border-radius: var(--aos-radius); background: var(--aos-surface); color: var(--aos-text); }
+.aos-signin .aos-field input { border-color: var(--aos-muted); }
+.aos-signin--wide { max-width: 560px; }
+.aos-signin h1 { margin: 0 0 12px; font-size: 22px; }
+.aos-signin .aos-form { max-width: none; }
+.aos-signin__providers { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--aos-border); }
+.aos-signin__providers p { margin: 0; font-size: 13px; }
+.aos-requests { list-style: none; padding: 0; margin: 8px 0 12px; display: flex; flex-direction: column; gap: 6px; }
+.aos-requests li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.aos-team section { margin-bottom: 20px; }
+.aos-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin: 8px 0 16px; border: 1px solid var(--aos-border); border-radius: 8px; background: var(--aos-surface); }
+.aos-secret code, .aos-code { font-size: 15px; padding: 2px 8px; border-radius: 6px; background: var(--aos-bg); border: 1px solid var(--aos-border); user-select: all; }
+.aos-secret .aos-field__hint { flex-basis: 100%; }

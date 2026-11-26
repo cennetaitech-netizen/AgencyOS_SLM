@@ -74,7 +74,19 @@ class Settings(BaseSettings):
     # "http": the AgencyOS product API; "store": each org's own data in this database (imports and manual entry,
     # chat_service/data/); "mock": built-in sample data for development.
     product_adapter: Literal["http", "store", "mock"] = "mock"
-    auth_provider: Literal["dev", "product", "invite"] = "dev"
+    auth_provider: Literal["dev", "product", "invite", "accounts"] = "dev"
+    # "accounts": the assistant's own sign-in (chat_service/accounts/): SSO (Google, Microsoft, Okta/OIDC) and
+    # passwords, agencies with access requests that an admin approves. Sessions are httpOnly cookies.
+    public_base_url: str = ""  # e.g. https://assistant.example.com; SSO redirects come back here (default: request URL)
+    session_days: int = 14
+    session_cookie: str = "aos_session"
+    google_client_id: str = ""  # "Continue with Google" for any agency (an OAuth client in Google Cloud)
+    google_client_secret: str = Field(default="", repr=False)
+    microsoft_client_id: str = ""  # "Continue with Microsoft" (a multi-tenant app registration in Entra ID)
+    microsoft_client_secret: str = Field(default="", repr=False)
+    dev_idp: bool = False  # a built-in pretend SSO provider for local testing (dev/test environments only)
+    login_lock_after: int = 8  # failed password attempts before the account is locked for a while
+    login_lock_minutes: int = 15
     # "invite": sign-in with signed invite links, for a hosted test site before the product's own sign-in exists
     # (chat_service/invites.py). Staff create links in the test site or with `python -m chat_service.invites`.
     invite_secret: str = Field(default="", repr=False)
@@ -164,6 +176,10 @@ def production_problems(s: Settings) -> list[str]:
         problems.append("CHAT_AUTH_PROVIDER=dev (header-based identities) is not allowed")
     if s.auth_provider == "invite":
         problems.append("CHAT_AUTH_PROVIDER=invite is for test sites; production uses the product's sign-in")
+    if s.dev_idp:
+        problems.append("CHAT_DEV_IDP=true (a pretend SSO provider anyone can sign in with) is not allowed")
+    if s.auth_provider == "accounts" and not s.public_base_url.startswith("https://"):
+        problems.append("CHAT_PUBLIC_BASE_URL must be the site's https:// address (SSO redirects, secure cookies)")
     if s.product_adapter == "mock":
         problems.append("CHAT_PRODUCT_ADAPTER must be 'http' or 'store' (the mock product is for development)")
     if s.payment_provider == "dev":

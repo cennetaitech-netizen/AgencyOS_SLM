@@ -1,7 +1,23 @@
-// AgencyOS Assistant test site: testers sign in with an invite link (?invite=…); staff create links in "Testers".
+// AgencyOS Assistant web app. With user accounts (CHAT_AUTH_PROVIDER=accounts) people sign in with SSO or a password
+// and ask agencies for access; otherwise testers sign in with an invite link (?invite=…) that staff create in "Testers".
 import { StrictMode, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AdminPage, AssistantPanel, BillingPage, ChatApiClient, DashboardsPage, DataPage, FEEDBACK_REASONS } from "../src";
+import {
+  AdminPage,
+  AgenciesPage,
+  ApiError,
+  AssistantPanel,
+  BillingPage,
+  ChangePassword,
+  ChatApiClient,
+  DashboardsPage,
+  DataPage,
+  FEEDBACK_REASONS,
+  RequestAccess,
+  SignIn,
+  TeamPage,
+  type AccountMe,
+} from "../src";
 import "./pilot.css";
 
 const TOKEN_KEY = "aos.invite";
@@ -9,7 +25,7 @@ const STAFF_ROLE = "agencyos_staff";
 const ADMIN_ROLE = "org_admin";
 
 type Me = { user_id: string; org_id: string; display_name: string; roles: string[] };
-type Page = "chat" | "dashboards" | "data" | "billing" | "settings" | "testers" | "feedback";
+type Page = "chat" | "dashboards" | "data" | "billing" | "settings" | "team" | "agencies" | "join" | "password" | "testers" | "feedback";
 type CreatedInvite = { name: string; org_name: string; role: string; expires_at: string; link: string };
 
 let memoryToken: string | null = null; // used when the browser blocks storage
@@ -175,7 +191,7 @@ function isoDay(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
-function Feedback({ token }: { token: string }) {
+function Feedback({ headers }: { headers: Record<string, string> }) {
   const [days, setDays] = useState(7);
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState("");
@@ -185,14 +201,15 @@ function Feedback({ token }: { token: string }) {
     const from = new Date(to.getTime() - (days - 1) * 86400000);
     setError("");
     fetch(`/chat/admin/quality-review?date_from=${isoDay(from)}&date_to=${isoDay(to)}&sample=0`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
     })
       .then(async (r) => {
         if (!r.ok) throw new Error(String(r.status));
         setReview(await r.json());
       })
       .catch(() => setError("Couldn't load feedback."));
-  }, [token, days]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(headers), days]);
 
   const items = (list: ReviewItem[], showReason: boolean) => (
     <ul className="pilot-feedback">
@@ -245,7 +262,7 @@ function Feedback({ token }: { token: string }) {
   );
 }
 
-function App() {
+function InviteApp() {
   const [token, setToken] = useState<string | null>(() => readToken());
   const [me, setMe] = useState<Me | null>(null);
   const [state, setState] = useState<"checking" | "ready" | "invalid" | "offline">("checking");
@@ -364,14 +381,217 @@ function App() {
         {page === "billing" && <BillingPage key={me.user_id} client={client} />}
         {page === "settings" && <AdminPage key={me.user_id} client={client} />}
         {page === "testers" && <Testers token={token} />}
-        {page === "feedback" && <Feedback token={token} />}
+        {page === "feedback" && <Feedback headers={{ Authorization: `Bearer ${token}` }} />}
       </main>
     </div>
   );
 }
 
+const ORG_KEY = "aos.org";
+
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage blocked: the choice lasts for this visit */
+  }
+}
+
+/** A failed SSO sign-in comes back as ?signin_error=…: read it once and tidy the address bar. */
+function takeSignInError(): string | null {
+  const url = new URL(window.location.href);
+  const msg = url.searchParams.get("signin_error");
+  if (msg) {
+    url.searchParams.delete("signin_error");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+  return msg;
+}
+
+function AccountsApp() {
+  const [signInError] = useState(takeSignInError);
+  const [me, setMe] = useState<AccountMe | null>(null);
+  const [state, setState] = useState<"checking" | "signed_out" | "ready" | "offline">("checking");
+  const [orgId, setOrgId] = useState<string | null>(() => stored(ORG_KEY));
+  const [page, setPage] = useState<Page>("chat");
+
+  const headers = useMemo((): Record<string, string> => ({ "X-AOS-Request": "1", ...(orgId ? { "X-Org-Id": orgId } : {}) }), [orgId]);
+  const client = useMemo(() => new ChatApiClient({ baseUrl: "", getHeaders: () => headers }), [headers]);
+
+  const refresh = useCallback(async () => {
+    try {
+      setMe(await client.accountMe());
+      setState("ready");
+    } catch (e) {
+      setState(e instanceof ApiError && e.status === 401 ? "signed_out" : "offline");
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const signOut = async () => {
+    await client.logout().catch(() => undefined);
+    setMe(null);
+    setPage("chat");
+    setState("signed_out");
+  };
+
+  if (state === "checking") return <Message title="Signing you in…">{null}</Message>;
+  if (state === "offline")
+    return (
+      <Message title="Can't reach the assistant">
+        <p>The site may be starting up. This can take a minute.</p>
+        <button className="aos-btn aos-btn--primary" onClick={() => void refresh()}>
+          Try again
+        </button>
+      </Message>
+    );
+  if (state === "signed_out" || !me) return <SignIn client={client} initialError={signInError} onSignedIn={() => void refresh()} />;
+  if (me.user.must_change_password) return <ChangePassword client={client} forced onDone={() => void refresh()} />;
+
+  const active = me.memberships.filter((m) => m.status === "active");
+  const choices = me.user.is_staff && me.agencies ? me.agencies.map((a) => ({ org_id: a.org_id, name: a.name })) : active;
+  if (choices.length === 0 && !me.user.is_staff) {
+    return (
+      <div className="pilot-standalone">
+        <RequestAccess client={client} me={me} onChange={() => void refresh()} />
+        <p className="pilot-center">
+          <button className="aos-btn aos-btn--link" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </p>
+      </div>
+    );
+  }
+  const current = choices.find((c) => c.org_id === orgId) ?? choices[0];
+  if (current && current.org_id !== orgId) {
+    remember(ORG_KEY, current.org_id);
+    setOrgId(current.org_id);
+    return <Message title="Opening your agency…">{null}</Message>;
+  }
+  const role = active.find((m) => m.org_id === current?.org_id)?.role;
+  const isAdmin = me.user.is_staff || role === "org_admin";
+  const tabs: [Page, string][] = [
+    ...(current
+      ? ([
+          ["chat", "Chat"],
+          ["dashboards", "Dashboards"],
+          ["data", "Data"],
+          ["billing", "Billing"],
+        ] as [Page, string][])
+      : []),
+    ...(current && isAdmin
+      ? ([
+          ["team", "Team"],
+          ["settings", "Settings"],
+        ] as [Page, string][])
+      : []),
+    ...(me.user.is_staff ? ([["agencies", "Agencies"], ...(current ? [["feedback", "Feedback"]] : [])] as [Page, string][]) : []),
+  ];
+  const shown = tabs.some(([id]) => id === page) || page === "join" || page === "password" ? page : tabs[0][0];
+  const key = `${me.user.user_id}:${current?.org_id ?? "none"}`;
+
+  return (
+    <div className="pilot">
+      <header className="pilot-header">
+        <div className="pilot-brand">
+          AgencyOS Assistant <span className="pilot-badge">Test</span>
+        </div>
+        <nav className="pilot-tabs" aria-label="Sections">
+          {tabs.map(([id, label]) => (
+            <button key={id} className={shown === id ? "is-active" : undefined} aria-current={shown === id ? "page" : undefined} onClick={() => setPage(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="pilot-user">
+          {choices.length > 1 && current ? (
+            <select
+              aria-label="Agency"
+              value={current.org_id}
+              onChange={(e) => {
+                remember(ORG_KEY, e.target.value);
+                setOrgId(e.target.value);
+              }}
+            >
+              {choices.map((c) => (
+                <option key={c.org_id} value={c.org_id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            current && <span className="pilot-muted">{current.name}</span>
+          )}
+          <span>{me.user.name}</span>
+          <button className="aos-btn aos-btn--link" onClick={() => setPage("join")}>
+            Join another agency
+          </button>
+          {me.user.has_password && (
+            <button className="aos-btn aos-btn--link" onClick={() => setPage("password")}>
+              Password
+            </button>
+          )}
+          <button className="aos-btn aos-btn--link" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
+      </header>
+      <p className="pilot-banner">
+        Test version: the assistant answers from the campaign data in the Data tab. Use sample data or exports you're
+        allowed to share for testing. Rate answers with 👍 / 👎 to tell us what worked.
+      </p>
+      <main className={shown === "chat" ? "pilot-main pilot-main--chat" : "pilot-main"}>
+        {shown === "chat" && <AssistantPanel key={key} client={client} onBuyTokens={() => setPage("billing")} />}
+        {shown === "dashboards" && <DashboardsPage key={key} client={client} />}
+        {shown === "data" && <DataPage key={key} client={client} />}
+        {shown === "billing" && <BillingPage key={key} client={client} />}
+        {shown === "team" && <TeamPage key={key} client={client} />}
+        {shown === "settings" && <AdminPage key={key} client={client} />}
+        {shown === "agencies" && <AgenciesPage client={client} />}
+        {shown === "feedback" && <Feedback headers={headers} />}
+        {shown === "join" && <RequestAccess client={client} me={me} onChange={() => void refresh()} />}
+        {shown === "password" && <ChangePassword client={client} forced={false} onDone={() => setPage("chat")} />}
+      </main>
+    </div>
+  );
+}
+
+/** Which sign-in the server uses: its own accounts (GET /auth/options answers) or invite links (404). */
+function Root() {
+  const [mode, setMode] = useState<"probe" | "accounts" | "invite" | "offline">("probe");
+  const probe = useCallback(() => {
+    setMode("probe");
+    fetch("/auth/options")
+      .then((r) => setMode(r.ok ? "accounts" : r.status === 404 ? "invite" : "offline"))
+      .catch(() => setMode("offline"));
+  }, []);
+  useEffect(probe, [probe]);
+  if (mode === "probe") return <Message title="Loading…">{null}</Message>;
+  if (mode === "offline")
+    return (
+      <Message title="Can't reach the assistant">
+        <p>The site may be starting up. This can take a minute.</p>
+        <button className="aos-btn aos-btn--primary" onClick={probe}>
+          Try again
+        </button>
+      </Message>
+    );
+  return mode === "accounts" ? <AccountsApp /> : <InviteApp />;
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <Root />
   </StrictMode>,
 );
