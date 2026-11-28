@@ -38,6 +38,18 @@ It prints a public `https://….trycloudflare.com` staff link. Open it, and crea
 
 Testers on the same Wi-Fi can also use `http://<your computer's IP address>:8090`, without a tunnel.
 
+### User accounts instead of invite links
+To try sign-in with passwords and SSO, access requests and the Team page, add these two lines to `.env.testsite` and run `ops/test-site.sh` again:
+```
+CHAT_AUTH_PROVIDER=accounts
+CHAT_DEV_IDP=true
+```
+- The script creates your admin account on the AgencyOS agency, which keeps the data you already had. The account is `admin@agencyos.test`; to use another email, set `ADMIN_EMAIL=` in `.env.testsite` before the first start. Its first password is the `ADMIN_FIRST_PASSWORD` line in `.env.testsite`. You choose your own password when you first sign in.
+- **Test sign-in (pretend SSO)** signs in as any email you type, so you can try SSO and access requests without a Google or Microsoft setup. Sign in as someone new, ask to join with the agency's join code (Team → Sign-in settings), then approve them as the admin.
+- Because anyone could use the pretend SSO to sign in as anyone, the site is then reachable from this computer only: no Wi-Fi testers, and `--public` refuses to start. Set `CHAT_DEV_IDP=false` to share it; password sign-in keeps working.
+- **Real Google or Microsoft sign-in:** add `CHAT_GOOGLE_CLIENT_ID` and `CHAT_GOOGLE_CLIENT_SECRET` (or the `CHAT_MICROSOFT_` pair) to `.env.testsite`. In the provider's console, register `http://localhost:8090/auth/sso/callback` as the redirect address.
+- To go back to invite links, remove the two lines and run the script again.
+
 ## 1. Deploy on Render (once, about 15 minutes)
 You need a Render account (render.com) connected to the GitHub account that owns this repository, and your Together API key.
 

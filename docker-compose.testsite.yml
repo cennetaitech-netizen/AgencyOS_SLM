@@ -1,10 +1,22 @@
-# Test-site mode for the local stack: invite-link sign-in, the site's pages, optionally the real model.
-# Started by ops/test-site.sh, which creates .env.testsite with the secrets these settings read.
+# Test-site mode for the local stack: invite-link sign-in (or user accounts), the site's pages, optionally the real
+# model. Started by ops/test-site.sh, which creates .env.testsite with the secrets these settings read.
 services:
   api:
+    # CHAT_API_WORKERS and CHAT_BIND are set by ops/test-site.sh: the pretend SSO provider needs one worker and is
+    # reachable from this computer only.
+    command: ["uvicorn", "chat_service.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8090",
+              "--workers", "${CHAT_API_WORKERS:-4}", "--proxy-headers", "--timeout-keep-alive", "75"]
+    ports: !override ["${CHAT_BIND:-0.0.0.0}:8090:8090"]
     environment: &site
-      CHAT_ENV: staging
-      CHAT_AUTH_PROVIDER: invite
+      CHAT_ENV: ${CHAT_ENV:-staging}
+      # Sign-in: invite links (default), or CHAT_AUTH_PROVIDER=accounts in .env.testsite for user accounts.
+      CHAT_AUTH_PROVIDER: ${CHAT_AUTH_PROVIDER:-invite}
+      CHAT_DEV_IDP: ${CHAT_DEV_IDP:-false}
+      CHAT_PUBLIC_BASE_URL: ${CHAT_PUBLIC_BASE_URL:-}
+      CHAT_GOOGLE_CLIENT_ID: ${CHAT_GOOGLE_CLIENT_ID:-}
+      CHAT_GOOGLE_CLIENT_SECRET: ${CHAT_GOOGLE_CLIENT_SECRET:-}
+      CHAT_MICROSOFT_CLIENT_ID: ${CHAT_MICROSOFT_CLIENT_ID:-}
+      CHAT_MICROSOFT_CLIENT_SECRET: ${CHAT_MICROSOFT_CLIENT_SECRET:-}
       CHAT_WEB_DIR: /app/web
       CHAT_INVITE_SECRET: ${CHAT_INVITE_SECRET:?start the test site with ops/test-site.sh}
       CHAT_DATA_ENCRYPTION_KEYS: ${CHAT_DATA_ENCRYPTION_KEYS:?start the test site with ops/test-site.sh}
