@@ -29,6 +29,7 @@ import type {
   DataSummary,
   ImportHistoryItem,
   ImportPreview,
+  Breakdown,
   CatalogueField,
   CoreField,
   FieldChanges,
@@ -294,7 +295,12 @@ export class ChatApiClient {
   remapImport(
     importId: string,
     mapping: Partial<Record<DataField, string | null>>,
-    columns: { skip_columns?: string[]; keep_columns?: string[] } = {},
+    columns: {
+      skip_columns?: string[];
+      keep_columns?: string[];
+      breakdown_columns?: string[];
+      not_breakdown_columns?: string[];
+    } = {},
   ) {
     return this.request<ImportPreview>("PUT", `/chat/data/imports/${importId}/mapping`, { mapping, ...columns });
   }
@@ -320,7 +326,10 @@ export class ChatApiClient {
   // ---------------------------------------------------------------- the field catalogue
 
   listFields() {
-    return this.request<{ core: CoreField[]; fields: CatalogueField[]; can_edit: boolean }>("GET", "/chat/data/fields");
+    return this.request<{ core: CoreField[]; fields: CatalogueField[]; breakdowns?: Breakdown[]; can_edit: boolean }>(
+      "GET",
+      "/chat/data/fields",
+    );
   }
   updateField(key: string, changes: FieldChanges) {
     return this.request<CatalogueField>("PATCH", `/chat/data/fields/${encodeURIComponent(key)}`, changes);

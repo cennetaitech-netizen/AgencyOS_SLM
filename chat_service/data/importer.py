@@ -339,6 +339,13 @@ class DailyRow:
 
 
 @dataclass
+class DetailRow(DailyRow):
+    """A row below the campaign: the same figures for one combination of breakdowns (ad group, keyword, device…)."""
+
+    dims: dict[str, str | None] = field(default_factory=dict)
+
+
+@dataclass
 class CheckResult:
     rows: list[DailyRow]
     errors: list[Problem]
@@ -352,9 +359,19 @@ class CheckResult:
     skip: list[int] = field(default_factory=list)  # columns the user chose not to keep
     extras: list[tuple[int, FieldDef, bool]] = field(default_factory=list)  # (column, field, new to the org)
     filled: dict[str, int] = field(default_factory=dict)  # field key → rows with a value
+    dims: list[tuple[int, str, bool]] = field(default_factory=list)  # (column, breakdown key, worked out by us)
+    detail: list[DetailRow] = field(default_factory=list)  # rows at the file's own level, when it has breakdowns
+    dims_on: list[int] = field(default_factory=list)  # columns the user marked as breakdowns
+    dims_off: list[int] = field(default_factory=list)  # columns the user said aren't breakdowns
+
+    @property
+    def grain(self) -> str:
+        from chat_service.data.levels import grain_of
+
+        return grain_of([k for _, k, _ in self.dims])
 
     def saved_mapping(self) -> dict[str, Any]:
-        return {**self.mapping, "_skip": self.skip}
+        return {**self.mapping, "_skip": self.skip, "_dims": self.dims_on, "_not_dims": self.dims_off}
 
     @property
     def rows_rejected(self) -> int:
@@ -383,10 +400,27 @@ class CheckResult:
             c["spend"] += r.spend
             for m in METRICS:
                 totals[m] += getattr(r, m)
+        from chat_service.data.levels import grain_label, label_of
+
         days = [r.day for r in self.rows]
-        kept = {i for i, _, _ in self.extras}
+        kept = {i for i, _, _ in self.extras} | {i for i, _, _ in self.dims}
         unmapped = [h for i, h in enumerate(self.header) if h and i not in self.mapping.values() and i not in kept]
+        breakdowns = []
+        for i, key, auto in self.dims:
+            counts: dict[str, int] = {}
+            for d in self.detail:
+                v = d.dims.get(key)
+                if v is not None:
+                    counts[v] = counts.get(v, 0) + 1
+            top = sorted(counts, key=lambda v: (-counts[v], v))
+            breakdowns.append(
+                {"column": self.header[i], "key": key, "label": label_of(key), "auto": auto, "values": len(counts),
+                 "sample": top[:5]}
+            )  # fmt: skip
         return {
+            "level": grain_label(self.grain),
+            "breakdowns": breakdowns,
+            "detail_rows": len(self.detail),
             "header": self.header,
             "mapping": {k: (self.header[v] if v is not None else None) for k, v in self.mapping.items()},
             "unmapped_columns": unmapped,
@@ -413,7 +447,7 @@ class CheckResult:
             "rows_rejected": self.rows_rejected,
             "rows_skipped": self.rows_skipped,
             "daily_rows": len(self.rows),
-            "rows_combined": sum(r.combined - 1 for r in self.rows),
+            "rows_combined": sum(r.combined - 1 for r in (self.detail if self.dims else self.rows)),
             "date_from": min(days).isoformat() if days else None,
             "date_to": max(days).isoformat() if days else None,
             "totals": {m: _num(v) for m, v in totals.items()},
@@ -441,14 +475,95 @@ def _num(d: Decimal | int) -> float | int:
     return int(d) if isinstance(d, int) or d == d.to_integral_value() else float(round(d, 2))
 
 
+def _dimension_columns(
+    table: Table,
+    mapping: dict[str, int | None],
+    skip: set[int],
+    dims_on: set[int],
+    dims_off: set[int],
+    catalogue: Catalogue | None,
+) -> tuple[list[tuple[int, str, bool]], list[str]]:
+    """The columns that split a campaign's day into finer rows: known ones by name (ad group, keyword, device, …),
+    the ones the user marked, and text columns we don't know whose value changes between rows for the same campaign
+    and day (an unknown breakdown). Returns (column, key, worked out by us) and warnings."""
+    from chat_service.data.fields import KNOWN, Catalogue, field_key, header_norm, parse_value
+    from chat_service.data.levels import MAX_DIMENSIONS_PER_FILE, clean_value
+
+    cat = catalogue or Catalogue({}, {})
+    used = {i for i in mapping.values() if i is not None}
+    candidates = [i for i, h in enumerate(table.header) if i not in used and i not in skip and str(h).strip()]
+    out: list[tuple[int, str, bool]] = []
+    for i in candidates:
+        if i in dims_off:
+            continue
+        key = cat.dimension(table.header[i])
+        if key or i in dims_on:
+            out.append((i, key or field_key(table.header[i]), False))
+    # Unknown text columns that vary within a campaign's day are breakdowns too (e.g. "Ad set objective" alone is an
+    # attribute, but a column like "Creative variant" with several values a day splits the rows).
+    known = {i for i, _, _ in out}
+    c_idx = mapping.get("campaign") if mapping.get("campaign") is not None else mapping.get("campaign_id")
+    d_idx, cl_idx = mapping.get("date"), mapping.get("client")
+    if c_idx is not None and d_idx is not None:
+        groups: dict[tuple, dict[int, set[str]]] = {}
+        maybe = []
+        for i in candidates:
+            if i in known or i in dims_off or header_norm(table.header[i]) in KNOWN:
+                continue
+            sample = [r[i] for r in table.rows[:500] if i < len(r) and r[i] not in (None, "")]
+            numeric = 0
+            for v in sample:
+                try:
+                    parse_value(v, "number")
+                    numeric += 1
+                except ValueError:
+                    pass
+            if sample and numeric < 0.8 * len(sample):
+                maybe.append(i)
+        for r in table.rows:
+            g = (
+                r[cl_idx] if cl_idx is not None and cl_idx < len(r) else None,
+                r[c_idx] if c_idx < len(r) else None,
+                r[d_idx] if d_idx < len(r) else None,
+                *(clean_value(k, r[i] if i < len(r) else None) for i, k, _ in out),
+            )
+            seen = groups.setdefault(g, {})
+            for i in maybe:
+                v = r[i] if i < len(r) else None
+                if v not in (None, ""):
+                    seen.setdefault(i, set()).add(str(v).strip())
+        for i in maybe:
+            if any(len(vals.get(i, ())) > 1 for vals in groups.values()):
+                out.append((i, field_key(table.header[i]), True))
+    warnings = []
+    if len(out) > MAX_DIMENSIONS_PER_FILE:
+        dropped = [table.header[i] for i, _, _ in out[MAX_DIMENSIONS_PER_FILE:]]
+        warnings.append(
+            f"Only {MAX_DIMENSIONS_PER_FILE} breakdowns are kept per file; kept as fields: {', '.join(dropped)}."
+        )
+        out = out[:MAX_DIMENSIONS_PER_FILE]
+    # Two columns meaning the same breakdown (e.g. "Ad set name" and "Ad group"): keep the first.
+    seen_keys: set[str] = set()
+    unique = []
+    for i, k, auto in out:
+        if k not in seen_keys:
+            seen_keys.add(k)
+            unique.append((i, k, auto))
+    return unique, warnings
+
+
 def _extra_columns(
-    table: Table, mapping: dict[str, int | None], skip: set[int], catalogue: Catalogue | None
+    table: Table,
+    mapping: dict[str, int | None],
+    skip: set[int],
+    catalogue: Catalogue | None,
+    exclude: set[int] = frozenset(),
 ) -> tuple[list[tuple[int, FieldDef, bool]], list[str]]:
-    """Every column not matched to a core field and not skipped: (column, field, new to the org)."""
+    """Every column not matched to a core field, not a breakdown and not skipped: (column, field, new to the org)."""
     from chat_service.data.fields import MAX_FIELDS_PER_FILE, Catalogue, FieldDef
 
     cat = catalogue or Catalogue({}, {})
-    used_cols = {i for i in mapping.values() if i is not None}
+    used_cols = {i for i in mapping.values() if i is not None} | set(exclude)
     out: list[tuple[int, FieldDef, bool]] = []
     keys: set[str] = set()
     warnings: list[str] = []
@@ -476,15 +591,25 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
     unreadable value in an extra column only leaves that cell empty. ``mapping`` may carry ``_skip``: the columns
     the user chose not to keep. ``catalogue``: the organisation's fields, so known columns keep their key and type."""
     from chat_service.data.fields import Combiner, parse_value
+    from chat_service.data.levels import clean_value
 
-    given = dict(mapping) if mapping is not None else dict(guess_mapping(table.header))
-    skip = sorted({int(i) for i in given.pop("_skip", None) or [] if 0 <= int(i) < len(table.header)})
+    given = dict(mapping or {})
+    if not any(k in FIELDS for k in given):  # only column settings (skip, breakdowns): match the columns ourselves
+        given = {**guess_mapping(table.header), **given}
+
+    def columns(name: str) -> list[int]:
+        return sorted({int(i) for i in given.pop(name, None) or [] if 0 <= int(i) < len(table.header)})
+
+    skip, dims_on, dims_off = columns("_skip"), columns("_dims"), columns("_not_dims")
     mapping = {**dict.fromkeys(FIELDS), **{k: v for k, v in given.items() if k in FIELDS}}
     for fld, idx in mapping.items():
         if idx is not None and not (0 <= idx < len(table.header)):
             mapping[fld] = None
-    extras, extra_warnings = _extra_columns(table, mapping, set(skip), catalogue)
+    dims, dim_warnings = _dimension_columns(table, mapping, set(skip), set(dims_on), set(dims_off), catalogue)
+    extras, extra_warnings = _extra_columns(table, mapping, set(skip), catalogue, {i for i, _, _ in dims})
+    extra_warnings = dim_warnings + extra_warnings
     defs = {fd.key: fd for _, fd, _ in extras}
+    levels = {"dims": dims, "dims_on": dims_on, "dims_off": dims_off}
     errors: list[Problem] = []
     warnings: list[str] = []
     missing_required = [
@@ -499,7 +624,9 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
             + ", ".join(names[f] for f in missing_required)
             + " below (or add it to the file)."
         )
-        result = CheckResult([], [], [], len(table.rows), 0, missing, mapping, table.header, skip=skip, extras=extras)
+        result = CheckResult(
+            [], [], [], len(table.rows), 0, missing, mapping, table.header, skip=skip, extras=extras, **levels
+        )
         result.extra = {"blocking": blocking, "missing_required": missing_required}
         return result
     for m in METRICS:
@@ -512,6 +639,8 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
 
     merged: dict[tuple[str, str, date], DailyRow] = {}
     combiners: dict[tuple[str, str, date], Combiner] = {}
+    detail: dict[tuple, DetailRow] = {}  # rows at the file's own level, when it has breakdowns
+    detail_comb: dict[tuple, Combiner] = {}
     bad_extra: dict[int, int] = {}
     skipped = 0
     clicks_over_impr = 0
@@ -559,6 +688,9 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
         key = (norm(client), campaign_id or norm(campaign), day)
         weights = {m: float(values[m]) for m in ("impressions", "clicks", "conversions", "spend")}
         comb = combiners.setdefault(key, Combiner())
+        row_dims = {k: clean_value(k, row[i] if i < len(row) else None) for i, k, _ in dims}
+        dkey = (*key, *(row_dims[k] for _, k, _ in dims)) if dims else None
+        dcomb = detail_comb.setdefault(dkey, Combiner()) if dims else None
         for i, fd, _ in extras:
             raw = row[i] if i < len(row) else None
             try:
@@ -567,6 +699,31 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
                 bad_extra[i] = bad_extra.get(i, 0) + 1
                 val = None
             comb.add(fd, val, weights, first=key not in merged)
+            if dcomb is not None:
+                dcomb.add(fd, val, weights, first=dkey not in detail)
+        if dims:
+            if dkey in detail:
+                d = detail[dkey]
+                d.impressions += int(values["impressions"])
+                d.clicks += int(values["clicks"])
+                d.spend += values["spend"]
+                d.conversions += values["conversions"]
+                d.revenue += values["revenue"]
+                d.combined += 1
+            else:
+                detail[dkey] = DetailRow(
+                    client_name=client,
+                    campaign_name=campaign or campaign_id or "",
+                    campaign_id=campaign_id,
+                    platform=platform,
+                    day=day,
+                    impressions=int(values["impressions"]),
+                    clicks=int(values["clicks"]),
+                    spend=values["spend"],
+                    conversions=values["conversions"],
+                    revenue=values["revenue"],
+                    dims=row_dims,
+                )
         if key in merged:
             r = merged[key]
             r.impressions += int(values["impressions"])
@@ -592,6 +749,8 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
             )
     for r_key, r in merged.items():
         r.extra = combiners[r_key].result(defs)
+    for d_key, d in detail.items():
+        d.extra = detail_comb[d_key].result(defs)
     filled: dict[str, int] = {}
     for r in merged.values():
         for k in r.extra:
@@ -603,7 +762,7 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
         warnings.append(f"{clicks_over_impr} row(s) have more clicks than impressions. Check the columns are matched.")
     if unknown_platforms:
         warnings.append("Platform not recognised, saved as Other: " + ", ".join(sorted(unknown_platforms)[:5]))
-    combined = sum(r.combined - 1 for r in merged.values())
+    combined = sum(r.combined - 1 for r in (detail.values() if dims else merged.values()))
     if combined:
         warnings.append(f"{combined} row(s) were for a campaign and day already in the file and were added together.")
     rows = sorted(merged.values(), key=lambda r: (r.day, r.client_name, r.campaign_name))
@@ -619,6 +778,8 @@ def check(table: Table, mapping: dict[str, Any] | None = None, catalogue: Catalo
         skip=skip,
         extras=extras,
         filled=filled,
+        detail=sorted(detail.values(), key=lambda r: (r.day, r.client_name, r.campaign_name)),
+        **levels,
     )
 
 

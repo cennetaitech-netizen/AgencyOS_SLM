@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { ChatApiClient } from "../api/client";
 import type {
+  Breakdown,
   CatalogueField,
   ChartData,
   ChartGroup,
@@ -450,11 +451,18 @@ function AddTile({
     if (!open) return;
     client
       .listFields()
-      .then((r) => setExtras(r.fields.filter((f) => f.unit !== "text" && !f.hidden)))
+      .then((r) => {
+        setExtras(r.fields.filter((f) => f.unit !== "text" && !f.hidden && !f.is_dimension));
+        setBreakdowns(r.breakdowns ?? []);
+      })
       .catch(() => undefined);
   }, [client, open]);
   const [group, setGroup] = useState<ChartGroup>("auto");
-  const [split, setSplit] = useState(false);
+  // Levels and breakdowns imported below the campaign (ad group, keyword, device, …).
+  const [breakdowns, setBreakdowns] = useState<Breakdown[]>([]);
+  const [split, setSplit] = useState(""); // "" = one line; "platform" or a breakdown key = one line per value
+  const [filterKey, setFilterKey] = useState("");
+  const [filterValue, setFilterValue] = useState("");
   const [clientId, setClientId] = useState("");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -462,7 +470,7 @@ function AddTile({
   const changeKind = (k: ChartKind) => {
     setKind(k);
     setGroup(k === "line" ? "auto" : "campaign");
-    if (k !== "line") setSplit(false);
+    if (k !== "line") setSplit("");
   };
 
   const submit = async (e: FormEvent) => {
@@ -471,7 +479,8 @@ function AddTile({
     if (kind !== "table") spec.metric = metric;
     if (kind === "table" && extraCols.length) spec.fields = extraCols.slice(0, 10);
     if (kind !== "number") spec.group = group;
-    if (split) spec.split_by = "platform";
+    if (split) spec.split_by = split;
+    if (filterKey && filterValue.trim()) spec.filters = { [filterKey]: filterValue.trim() };
     if (clientId) spec.client_id = clientId;
     if (title.trim()) spec.title = title.trim();
     setBusy(true);
@@ -539,6 +548,12 @@ function AddTile({
                   {l}
                 </option>
               ))}
+              {kind !== "line" &&
+                breakdowns.map((b) => (
+                  <option key={b.key} value={b.key}>
+                    {b.label}
+                  </option>
+                ))}
             </select>
           </label>
         )}
@@ -560,11 +575,60 @@ function AddTile({
           </label>
         )}
         {kind === "line" && (
-          <label className="aos-check">
-            <span>
-              <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} /> One line per platform
-            </span>
+          <label>
+            Lines
+            <select value={split} onChange={(e) => setSplit(e.target.value)}>
+              <option value="">One line</option>
+              <option value="platform">One per platform</option>
+              {breakdowns
+                .filter((b) => b.can_split_lines)
+                .map((b) => (
+                  <option key={b.key} value={b.key}>
+                    One per {b.label.toLowerCase()}
+                  </option>
+                ))}
+            </select>
           </label>
+        )}
+        {breakdowns.length > 0 && (
+          <>
+            <label>
+              Only where
+              <select
+                value={filterKey}
+                onChange={(e) => {
+                  setFilterKey(e.target.value);
+                  setFilterValue("");
+                }}
+              >
+                <option value="">— all rows —</option>
+                {breakdowns
+                  .filter((b) => b.key !== group && b.key !== split)
+                  .map((b) => (
+                    <option key={b.key} value={b.key}>
+                      {b.label}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {filterKey && (
+              <label>
+                is
+                <input
+                  list="aos-dash-filter-values"
+                  value={filterValue}
+                  maxLength={200}
+                  onChange={(e) => setFilterValue(e.target.value)}
+                  placeholder="Choose or type a value"
+                />
+                <datalist id="aos-dash-filter-values">
+                  {(breakdowns.find((b) => b.key === filterKey)?.top_values ?? []).map((v) => (
+                    <option key={v} value={v} />
+                  ))}
+                </datalist>
+              </label>
+            )}
+          </>
         )}
         <label>
           Client

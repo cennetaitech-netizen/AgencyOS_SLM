@@ -79,7 +79,7 @@ export function LineChart({ data }: { data: ChartData }) {
         <ul className="aos-legend" aria-label="Lines">
           {series.map((s) => (
             <li key={s.key}>
-              <span className="aos-legend__line" style={{ background: seriesColor(s.key, false) }} aria-hidden="true" />
+              <span className="aos-legend__line" style={{ background: seriesColor(s.key, false, s.slot) }} aria-hidden="true" />
               {s.name}
             </li>
           ))}
@@ -112,7 +112,7 @@ export function LineChart({ data }: { data: ChartData }) {
           </text>
         ))}
         {paths.map(({ s, d, dots }) => (
-          <g key={s.key} style={{ color: seriesColor(s.key, single) }}>
+          <g key={s.key} style={{ color: seriesColor(s.key, single, s.slot) }}>
             <path className="aos-line__path" d={d} />
             {dots.map((i) => (
               <circle key={i} className="aos-line__dot" cx={px(i)} cy={py(s.values[i] as number)} r={4} />
@@ -132,7 +132,7 @@ export function LineChart({ data }: { data: ChartData }) {
                 <circle
                   key={s.key}
                   className="aos-line__dot aos-line__dot--active"
-                  style={{ color: seriesColor(s.key, single) }}
+                  style={{ color: seriesColor(s.key, single, s.slot) }}
                   cx={px(active)}
                   cy={py(s.values[active] as number)}
                   r={4}
@@ -151,7 +151,7 @@ export function LineChart({ data }: { data: ChartData }) {
           <div className="aos-tooltip__head">{formatBucket(x[active], data.grain, true)}</div>
           {series.map((s) => (
             <div key={s.key} className="aos-tooltip__row">
-              <span className="aos-legend__line" style={{ background: seriesColor(s.key, single) }} aria-hidden="true" />
+              <span className="aos-legend__line" style={{ background: seriesColor(s.key, single, s.slot) }} aria-hidden="true" />
               <strong>{fmt(s.values[active])}</strong>
               {!single && <span className="aos-muted">{s.name}</span>}
             </div>

@@ -314,6 +314,11 @@ export interface ImportPreview {
   extra_fields?: ExtraFieldPreview[];
   /** Columns the user chose not to keep. */
   skipped_columns?: string[];
+  /** The file's level: "Campaign", or e.g. "Ad group × Keyword × Match type". */
+  level?: string;
+  /** Columns that split a campaign's day into finer rows (ad group, keyword, device, …). */
+  breakdowns?: ImportBreakdown[];
+  detail_rows?: number;
   imported?: {
     daily_rows: number;
     new_clients: number;
@@ -321,6 +326,10 @@ export interface ImportPreview {
     rows_rejected: number;
     extra_fields?: number;
     new_fields?: number;
+    level?: string;
+    detail_rows?: number;
+    /** Campaign days whose campaign-level figures were kept (not replaced by totals from finer rows). */
+    campaign_days_kept?: number;
     client_name: string | null;
     platform: string | null;
   };
@@ -344,7 +353,7 @@ export interface ImportHistoryItem {
 
 export type ChartMetric = "spend" | "impressions" | "clicks" | "conversions" | "revenue" | "ctr_pct" | "cpc" | "cpm" | "cpa" | "roas";
 export type ChartKind = "number" | "line" | "bar" | "table";
-export type ChartGroup = "auto" | "day" | "week" | "month" | "campaign" | "client" | "platform";
+export type ChartGroup = "auto" | "day" | "week" | "month" | "campaign" | "client" | "platform" | (string & {});
 export type RangePreset = "last_7_days" | "last_30_days" | "last_90_days" | "this_month" | "last_month" | "all" | "custom";
 
 /** What to chart (the date range is separate: a dashboard's range applies to all its tiles). */
@@ -354,8 +363,11 @@ export interface ChartSpec {
   metric?: ChartMetric | string;
   /** A table's extra columns (field keys, up to 10). */
   fields?: string[];
+  /** Only rows with these breakdown values, e.g. { device: "Mobile" }. */
+  filters?: Record<string, string>;
   group?: ChartGroup;
-  split_by?: "platform";
+  /** One line per platform, or per value of a breakdown such as device or age. */
+  split_by?: string;
   client_id?: string;
   campaign_id?: string;
   platform?: string;
@@ -385,6 +397,8 @@ export interface ChartData {
   date_to: string;
   range_label: string | null;
   scope: string | null;
+  /** The report level the figures come from, when finer than campaign ("Ad group × Keyword"). */
+  level?: string;
   data_as_of: string | null;
   spec: ChartSpec;
   note?: string;
@@ -398,7 +412,8 @@ export interface ChartData {
   // line
   grain?: "day" | "week" | "month";
   x?: string[];
-  series?: { key: string; name: string; values: (number | null)[] }[];
+  /** slot: a fixed colour for a breakdown value (null = the shared "other" colour). */
+  series?: { key: string; name: string; values: (number | null)[]; slot?: number | null }[];
   // bar
   bars?: { key: string; name: string; value: number | null; other?: boolean }[];
   // table
@@ -461,8 +476,29 @@ export interface CatalogueField {
   aliases: string[];
   description: string | null;
   hidden: boolean;
+  /** A level or breakdown (keyword, device, …) rather than a figure. */
+  is_dimension?: boolean;
   core: false;
   updated_at: string;
+}
+
+export interface ImportBreakdown {
+  column: string;
+  key: string;
+  label: string;
+  /** Worked out by us (the column's value changes within a campaign's day) rather than known by name. */
+  auto: boolean;
+  values: number;
+  sample: string[];
+}
+
+export interface Breakdown {
+  key: string;
+  label: string;
+  /** The report levels that have it ("Ad group × Keyword × Match type"). */
+  levels: string[];
+  top_values: string[];
+  can_split_lines: boolean;
 }
 
 export interface CoreField {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, type ChatApiClient } from "../api/client";
 import type {
+  Breakdown,
   CatalogueField,
   CoreField,
   FieldAggregation,
@@ -268,6 +269,21 @@ function ImportPanel({
     }
   };
 
+  const setBreakdown = async (column: string, on: boolean) => {
+    if (!preview) return;
+    setBusy("Checking again…");
+    setError(null);
+    try {
+      setPreview(
+        await client.remapImport(preview.import_id, {}, on ? { breakdown_columns: [column] } : { not_breakdown_columns: [column] }),
+      );
+    } catch (e) {
+      setError(errorText(e, "Couldn't change the column."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const keepColumn = async (column: string, keep: boolean) => {
     if (!preview) return;
     setBusy("Checking again…");
@@ -323,6 +339,10 @@ function ImportPanel({
           {r.new_campaigns ? `, with ${r.new_campaigns} new campaign${r.new_campaigns === 1 ? "" : "s"}` : ""}
           {r.new_clients ? ` and ${r.new_clients} new client${r.new_clients === 1 ? "" : "s"}` : ""}.
           {r.rows_rejected ? ` ${r.rows_rejected} row${r.rows_rejected === 1 ? " was" : "s were"} skipped because of errors.` : ""}
+          {r.detail_rows ? ` Kept ${count(r.detail_rows, "row")} at ${(r.level ?? "").toLowerCase()} level.` : ""}
+          {r.campaign_days_kept
+            ? ` ${count(r.campaign_days_kept, "campaign day")} already imported at campaign level kept ${r.campaign_days_kept === 1 ? "its" : "their"} figures.`
+            : ""}
           {r.extra_fields ? ` Also kept ${count(r.extra_fields, "other column")}${r.new_fields ? ` (${count(r.new_fields, "new field")} in the Fields tab)` : ""}.` : ""}
         </p>
         <p className="aos-muted">The assistant can answer questions about it now, for example “How did my campaigns do last week?”</p>
@@ -441,6 +461,56 @@ function ImportPanel({
           </tbody>
         </table>
       </div>
+      {(p.breakdowns?.length ?? 0) > 0 && (
+        <section className="aos-data-levels" aria-label="Levels and breakdowns">
+          <h4>Level: {p.level}</h4>
+          <p className="aos-field__hint">
+            This file splits each campaign's day by {p.breakdowns!.map((b) => b.label.toLowerCase()).join(", ")}. Its{" "}
+            {count(p.detail_rows ?? 0, "row")} are kept at that level, so you can report by any of them. Campaign totals
+            are added up from them, except on days that already have figures imported at campaign level.
+          </p>
+          <div className="aos-table-wrap">
+            <table className="aos-table">
+              <thead>
+                <tr>
+                  <th scope="col">Column</th>
+                  <th scope="col">Breakdown</th>
+                  <th scope="col">Values</th>
+                  <th scope="col">
+                    <span className="aos-sr-only">Change</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {p.breakdowns!.map((b) => (
+                  <tr key={b.column}>
+                    <th scope="row">
+                      {b.column}
+                      {b.auto && <span className="aos-tag" title="Its value changes within a campaign's day">Worked out</span>}
+                    </th>
+                    <td>{b.label}</td>
+                    <td>
+                      {num(b.values, 0)}
+                      {b.sample.length > 0 && <span className="aos-muted aos-small"> · {b.sample.join(", ")}</span>}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="aos-btn aos-btn--link"
+                        disabled={!!busy}
+                        aria-label={`${b.column} is not a breakdown`}
+                        onClick={() => void setBreakdown(b.column, false)}
+                      >
+                        Not a breakdown
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {(p.extra_fields?.length ?? 0) > 0 && (
         <details className="aos-data-extra" open={(p.extra_fields?.length ?? 0) <= 12}>
           <summary>
@@ -475,7 +545,18 @@ function ImportPanel({
                     <td>{UNIT_LABELS[f.unit]}</td>
                     <td>{f.how}</td>
                     <td>{num(f.filled, 0)}</td>
-                    <td>
+                    <td className="aos-nowrap">
+                      {f.unit === "text" && (
+                        <button
+                          type="button"
+                          className="aos-btn aos-btn--link"
+                          disabled={!!busy}
+                          aria-label={`Split rows by ${f.column}`}
+                          onClick={() => void setBreakdown(f.column, true)}
+                        >
+                          Split rows by this
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="aos-btn aos-btn--link"
@@ -1216,7 +1297,12 @@ function FieldsPanel({
   platforms: { id: string; label: string }[];
 }) {
   const platformName = (id: string) => platforms.find((p) => p.id === id)?.label ?? id;
-  const [data, setData] = useState<{ core: CoreField[]; fields: CatalogueField[]; can_edit: boolean } | null>(null);
+  const [data, setData] = useState<{
+    core: CoreField[];
+    fields: CatalogueField[];
+    breakdowns?: Breakdown[];
+    can_edit: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -1230,7 +1316,10 @@ function FieldsPanel({
 
   if (!data) return error ? <p className="aos-error">{error}</p> : <p>Loading…</p>;
   const q = query.trim().toLowerCase();
-  const shown = data.fields.filter(
+  const dims = data.fields.filter((f) => f.is_dimension);
+  const figures = data.fields.filter((f) => !f.is_dimension);
+  const levels = new Map((data.breakdowns ?? []).map((b) => [b.key, b]));
+  const shown = figures.filter(
     (f) => !q || [f.label, f.key, ...f.aliases, ...f.platforms].some((t) => t.toLowerCase().includes(q)),
   );
 
@@ -1268,7 +1357,41 @@ function FieldsPanel({
           ))}
         </ul>
       </details>
-      {data.fields.length === 0 ? (
+      {dims.length > 0 && (
+        <section aria-label="Levels and breakdowns">
+          <h4>Levels and breakdowns</h4>
+          <p className="aos-field__hint">
+            Rows below the campaign that you can report by. Each report is kept at its own level, and a chart reads one
+            level only, so the same spend is never counted twice.
+          </p>
+          <div className="aos-table-wrap">
+            <table className="aos-table aos-data-fields">
+              <thead>
+                <tr>
+                  <th scope="col">Breakdown</th>
+                  <th scope="col">Most common values</th>
+                  <th scope="col">In reports at level</th>
+                  <th scope="col">From columns</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dims.map((d) => (
+                  <tr key={d.key}>
+                    <th scope="row">
+                      {d.label}
+                      <div className="aos-muted aos-small">{d.key}</div>
+                    </th>
+                    <td className="aos-small">{levels.get(d.key)?.top_values.slice(0, 5).join(", ") || "–"}</td>
+                    <td className="aos-small">{levels.get(d.key)?.levels.join("; ") || "–"}</td>
+                    <td className="aos-small">{d.aliases.join(", ")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {figures.length === 0 ? (
         <p className="aos-muted">No other columns yet. Import an export with more columns and they'll appear here.</p>
       ) : (
         <>
@@ -1278,7 +1401,7 @@ function FieldsPanel({
           </label>
           <p className="aos-muted">
             {count(shown.length, "field")}
-            {shown.length !== data.fields.length ? ` of ${data.fields.length}` : ""}
+            {shown.length !== figures.length ? ` of ${figures.length}` : ""}
           </p>
           <div className="aos-table-wrap">
             <table className="aos-table aos-data-fields">

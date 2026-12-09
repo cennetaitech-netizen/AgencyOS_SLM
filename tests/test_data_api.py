@@ -82,6 +82,9 @@ async def test_import_preview_then_commit(make_app):
         "rows_rejected": 1,
         "extra_fields": 0,  # the file has only the core columns
         "new_fields": 0,
+        "level": "Campaign",  # one row per campaign per day: no breakdowns
+        "detail_rows": 0,
+        "campaign_days_kept": 0,
         "client_name": "Acme Foods",
         "platform": None,
     }

@@ -79,8 +79,10 @@ export function niceTicks(max: number, count = 4): number[] {
 
 /** Series colour by entity, never by rank: each platform keeps its colour on every chart. */
 const PLATFORM_SLOTS: Record<string, number> = { google_ads: 1, meta: 2, linkedin: 3, dv360: 4, tiktok: 5, amazon_ads: 6 };
-export function seriesColor(key: string, single: boolean): string {
+export function seriesColor(key: string, single: boolean, slot?: number | null): string {
   if (single) return "var(--aos-series-1)";
-  const slot = PLATFORM_SLOTS[key];
-  return slot ? `var(--aos-series-${slot})` : "var(--aos-series-other)";
+  // A breakdown value (device, age, …) comes with its own fixed slot from the server; null = the "other" colour.
+  if (slot !== undefined) return slot ? `var(--aos-series-${slot})` : "var(--aos-series-other)";
+  const platformSlot = PLATFORM_SLOTS[key];
+  return platformSlot ? `var(--aos-series-${platformSlot})` : "var(--aos-series-other)";
 }

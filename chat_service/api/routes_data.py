@@ -61,6 +61,8 @@ class MappingBody(BaseModel):
     mapping: dict[str, str | None] = Field(default_factory=dict)
     skip_columns: list[str] | None = Field(default=None, max_length=1000)  # extra columns not to keep
     keep_columns: list[str] | None = Field(default=None, max_length=1000)  # skipped columns to keep again
+    breakdown_columns: list[str] | None = Field(default=None, max_length=50)  # columns that split rows (e.g. a variant)
+    not_breakdown_columns: list[str] | None = Field(default=None, max_length=50)  # keep as plain fields instead
 
 
 class FieldUpdate(BaseModel):
@@ -263,7 +265,15 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         unknown = set(body.mapping) - set(FIELDS)
         if unknown:
             raise HTTPException(422, f"unknown fields: {', '.join(sorted(unknown))}")
-        return await svc.data.remap_import(p.org_id, import_id, body.mapping, body.skip_columns, body.keep_columns)
+        return await svc.data.remap_import(
+            p.org_id,
+            import_id,
+            body.mapping,
+            body.skip_columns,
+            body.keep_columns,
+            body.breakdown_columns,
+            body.not_breakdown_columns,
+        )
 
     @app.post("/chat/data/imports/{import_id}/commit", dependencies=[audited("data_import_committed", "self")])
     @_errors
@@ -285,6 +295,7 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         return {
             "core": [{**f, "core": True} for f in CORE_FIELDS],
             "fields": await svc.data.list_fields(p.org_id),
+            "breakdowns": await svc.charts.breakdowns(p.org_id),
             "can_edit": can_edit(p, svc),
         }
 

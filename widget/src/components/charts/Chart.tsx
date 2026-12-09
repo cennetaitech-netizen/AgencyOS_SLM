@@ -229,9 +229,11 @@ export function ChartCard({ data, actions, busy, hideRange }: ChartCardProps) {
     <figure className={`aos-chart aos-chart--${data.kind}`} aria-busy={busy || undefined}>
       <figcaption className="aos-chart__head">
         <span className="aos-chart__title">{data.title}</span>
-        {(!hideRange || data.scope) && (
+        {(!hideRange || data.scope || data.level) && (
           <span className="aos-chart__sub" title={data.data_as_of ? `Data as of ${new Date(data.data_as_of).toLocaleString()}` : undefined}>
-            {hideRange ? data.scope : describeRange(data)}
+            {[hideRange ? data.scope : describeRange(data), data.level ? `from ${data.level.toLowerCase()} rows` : null]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         )}
       </figcaption>

@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, cast, delete, func, literal_column, select, update
+from sqlalchemy import and_, cast, delete, func, literal_column, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -30,10 +30,12 @@ from chat_service.data.importer import (
     norm,
     slug_id,
 )
+from chat_service.data.levels import DIMENSIONS, dims_key, grain_label, label_of
 from chat_service.db.schema import (
     data_campaigns,
     data_clients,
     data_daily,
+    data_detail,
     data_fields,
     data_imports,
     data_write_log,
@@ -181,6 +183,9 @@ class DataStore:
             daily = await conn.execute(
                 delete(data_daily).where(and_(data_daily.c.org_id == org_id, data_daily.c.campaign_id.in_(camp_ids)))
             )
+            await conn.execute(
+                delete(data_detail).where(and_(data_detail.c.org_id == org_id, data_detail.c.campaign_id.in_(camp_ids)))
+            )
             camps = await conn.execute(
                 delete(data_campaigns).where(
                     and_(data_campaigns.c.org_id == org_id, data_campaigns.c.client_id == client_id)
@@ -299,6 +304,11 @@ class DataStore:
             daily = await conn.execute(
                 delete(data_daily).where(and_(data_daily.c.org_id == org_id, data_daily.c.campaign_id == campaign_id))
             )
+            await conn.execute(
+                delete(data_detail).where(
+                    and_(data_detail.c.org_id == org_id, data_detail.c.campaign_id == campaign_id)
+                )
+            )
             res = await conn.execute(
                 delete(data_campaigns).where(
                     and_(data_campaigns.c.org_id == org_id, data_campaigns.c.campaign_id == campaign_id)
@@ -332,11 +342,13 @@ class DataStore:
         if any(Decimal(str(v)) < 0 for v in vals.values()):
             raise DataError("Figures can't be negative.")
         async with self.db.begin() as conn:
-            stmt = pg_insert(data_daily).values(org_id=org_id, campaign_id=campaign_id, day=day, import_id=None, **vals)
+            stmt = pg_insert(data_daily).values(
+                org_id=org_id, campaign_id=campaign_id, day=day, import_id=None, source="campaign", **vals
+            )
             await conn.execute(
                 stmt.on_conflict_do_update(
                     index_elements=["org_id", "campaign_id", "day"],
-                    set_={**vals, "import_id": None, "updated_at": func.now()},
+                    set_={**vals, "import_id": None, "source": "campaign", "updated_at": func.now()},
                 )
             )
         return {"campaign_id": campaign_id, "day": day.isoformat(), **{k: _f(Decimal(str(v))) for k, v in vals.items()}}
@@ -352,6 +364,16 @@ class DataStore:
             )
             if not res.rowcount:
                 raise NotFound("no results saved for that campaign and day")
+            # the day's finer rows (keywords, devices, …) go too, so breakdowns never show a day the totals don't
+            await conn.execute(
+                delete(data_detail).where(
+                    and_(
+                        data_detail.c.org_id == org_id,
+                        data_detail.c.campaign_id == campaign_id,
+                        data_detail.c.day == day,
+                    )
+                )
+            )
 
     # ------------------------------------------------------------------ imports
 
@@ -416,6 +438,8 @@ class DataStore:
         mapping: dict[str, str | None],
         skip_columns: list[str] | None = None,
         keep_columns: list[str] | None = None,
+        breakdown_columns: list[str] | None = None,
+        not_breakdown_columns: list[str] | None = None,
     ) -> dict[str, Any]:
         """Change which file column feeds the given fields (by header name; None = no column), choose extra columns
         not to keep (or to keep again), and re-check."""
@@ -443,6 +467,18 @@ class DataStore:
                 if header in table.header:
                     skip.discard(table.header.index(header))
             idx["_skip"] = sorted(skip)
+            on, off = set(idx.get("_dims") or []), set(idx.get("_not_dims") or [])
+            for header in breakdown_columns or []:
+                if header not in table.header:
+                    raise DataError(f"The file has no column called {header!r}.")
+                on.add(table.header.index(header))
+                off.discard(table.header.index(header))
+            for header in not_breakdown_columns or []:
+                if header not in table.header:
+                    raise DataError(f"The file has no column called {header!r}.")
+                off.add(table.header.index(header))
+                on.discard(table.header.index(header))
+            idx["_dims"], idx["_not_dims"] = sorted(on), sorted(off)
             result = check(table, idx, await self._catalogue(conn, org_id))
             report = result.report(await self._existing_campaign_keys(conn, org_id))
             await conn.execute(
@@ -496,6 +532,7 @@ class DataStore:
             new_clients = new_campaigns = 0
             daily_values = []
             field_platforms: dict[str, set[str]] = {}
+            camp_of: dict[tuple, str] = {}  # (client, campaign ID, campaign name) in the file → stored campaign
             for r in result.rows:
                 cname = (r.client_name or client_name or "").strip()
                 cid = clients.get(norm(cname))
@@ -528,6 +565,7 @@ class DataStore:
                     known_ids.add(camp_id)
                     camps[key] = camp_id
                     new_campaigns += 1
+                camp_of[(r.client_name, r.campaign_id, r.campaign_name)] = camp_id
                 for k in r.extra:
                     field_platforms.setdefault(k, set()).add(r.platform or platform or "other")
                 daily_values.append(
@@ -542,6 +580,8 @@ class DataStore:
                         "revenue": r.revenue,
                         "extra": r.extra or None,
                         "import_id": import_id,
+                        # a file with breakdowns gives campaign totals only where none were imported for that day
+                        "source": "rollup" if result.dims else "campaign",
                     }
                 )
             # Two file rows can resolve to the same campaign and day (e.g. ID column and name both given):
@@ -558,6 +598,23 @@ class DataStore:
                     merged[k] = v
             values = list(merged.values())
             new_fields = await self._save_fields(conn, org_id, result, field_platforms)
+            new_fields += await self._save_dimensions(conn, org_id, result, platform)
+            detail_rows, kept_campaign_days = 0, 0
+            if result.dims:
+                detail_rows = await self._save_detail(conn, org_id, import_id, result, camp_of)
+                kept_campaign_days = await conn.scalar(
+                    select(func.count())
+                    .select_from(data_daily)
+                    .where(
+                        and_(
+                            data_daily.c.org_id == org_id,
+                            data_daily.c.source == "campaign",
+                            tuple_(data_daily.c.campaign_id, data_daily.c.day).in_(
+                                [(v["campaign_id"], v["day"]) for v in values]
+                            ),
+                        )
+                    )
+                )
             # Core figures are replaced; extra fields are merged, so a second report for the same days (say,
             # impression share) adds its columns to the first instead of wiping them.
             empty = cast(literal_column("'{}'"), JSONB)
@@ -576,8 +633,11 @@ class DataStore:
                                 func.coalesce(stmt.excluded.extra, empty)
                             ),
                             "import_id": stmt.excluded.import_id,
+                            "source": stmt.excluded.source,
                             "updated_at": func.now(),
                         },
+                        # campaign totals from finer rows never replace figures imported at campaign level
+                        where=(data_daily.c.source == "rollup") if result.dims else None,
                     )
                 )
             outcome = {
@@ -589,6 +649,9 @@ class DataStore:
                     "rows_rejected": result.rows_rejected,
                     "extra_fields": len([k for k in result.filled if result.filled[k]]),
                     "new_fields": new_fields,
+                    "level": grain_label(result.grain),
+                    "detail_rows": detail_rows,
+                    "campaign_days_kept": kept_campaign_days,
                     "client_name": client_name if "client" in result.missing else None,
                     "platform": platform if "platform" in result.missing else None,
                 },
@@ -649,10 +712,102 @@ class DataStore:
 
     async def _catalogue(self, conn, org_id: uuid.UUID) -> Catalogue:
         rows = (await conn.execute(select(data_fields).where(data_fields.c.org_id == org_id))).all()
+        fields = [r for r in rows if not r.is_dimension]
+        dims = [r for r in rows if r.is_dimension]
         return Catalogue(
-            {r.field_key: FieldDef(r.field_key, r.label, r.unit, r.aggregation, r.weight) for r in rows},
-            {header_norm(a): r.field_key for r in rows for a in (r.aliases or [])},
+            {r.field_key: FieldDef(r.field_key, r.label, r.unit, r.aggregation, r.weight) for r in fields},
+            {header_norm(a): r.field_key for r in fields for a in (r.aliases or [])},
+            {header_norm(a): r.field_key for r in dims for a in (r.aliases or [])},
         )
+
+    async def _save_dimensions(self, conn, org_id: uuid.UUID, result: CheckResult, platform: str | None) -> int:
+        """Record the file's breakdowns (ad group, keyword, device, …) in the field list. Returns how many are new."""
+        if not result.dims:
+            return 0
+        existing = {
+            r.field_key: r
+            for r in await conn.execute(
+                select(data_fields.c.field_key, data_fields.c.aliases, data_fields.c.platforms).where(
+                    data_fields.c.org_id == org_id
+                )
+            )
+        }
+        plats = {d.platform or platform or "other" for d in result.detail}
+        new = 0
+        for i, key, _ in result.dims:
+            header = str(result.header[i]).strip()[:200]
+            old = existing.get(key)
+            aliases = list(old.aliases) if old else []
+            if header not in aliases:
+                aliases.append(header)
+            new += old is None
+            stmt = pg_insert(data_fields).values(
+                org_id=org_id,
+                field_key=key,
+                label=label_of(key) if key in DIMENSIONS else header,
+                unit="text",
+                aggregation="last",
+                platforms=sorted(set(old.platforms if old else []) | plats),
+                aliases=aliases[-20:],
+                is_dimension=True,
+            )
+            await conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["org_id", "field_key"],
+                    set_={
+                        "aliases": stmt.excluded.aliases,
+                        "platforms": stmt.excluded.platforms,
+                        "is_dimension": True,
+                        "updated_at": func.now(),
+                    },
+                )
+            )
+        return new
+
+    async def _save_detail(
+        self, conn, org_id: uuid.UUID, import_id: uuid.UUID, result: CheckResult, camp_of: dict[tuple, str]
+    ) -> int:
+        """Store the file's rows at their own level. Each campaign-day in the file replaces that campaign-day's rows of
+        the same level, so a keyword that's gone from a re-imported report is gone from the data too."""
+        rows: dict[tuple[str, Any, str], dict[str, Any]] = {}
+        for d in result.detail:
+            camp_id = camp_of[(d.client_name, d.campaign_id, d.campaign_name)]
+            k = dims_key(d.dims)
+            key = (camp_id, d.day, k)
+            if key in rows:  # the same campaign reached by ID and by name
+                for m in ("impressions", "clicks", "spend", "conversions", "revenue"):
+                    rows[key][m] += getattr(d, m)
+                continue
+            rows[key] = {
+                "org_id": org_id,
+                "campaign_id": camp_id,
+                "day": d.day,
+                "grain": result.grain,
+                "dims_key": k,
+                "dims": d.dims,
+                "impressions": d.impressions,
+                "clicks": d.clicks,
+                "spend": d.spend,
+                "conversions": d.conversions,
+                "revenue": d.revenue,
+                "extra": d.extra or None,
+                "import_id": import_id,
+            }
+        slices = sorted({(c, day) for c, day, _ in rows})
+        for i in range(0, len(slices), BATCH):
+            await conn.execute(
+                delete(data_detail).where(
+                    and_(
+                        data_detail.c.org_id == org_id,
+                        data_detail.c.grain == result.grain,
+                        tuple_(data_detail.c.campaign_id, data_detail.c.day).in_(slices[i : i + BATCH]),
+                    )
+                )
+            )
+        values = list(rows.values())
+        for i in range(0, len(values), BATCH):
+            await conn.execute(data_detail.insert().values(values[i : i + BATCH]))
+        return len(values)
 
     async def _save_fields(self, conn, org_id: uuid.UUID, result: CheckResult, platforms: dict[str, set[str]]) -> int:
         """Add the file's extra fields to the catalogue (new ones with their worked-out type and rule; known ones
@@ -712,11 +867,12 @@ class DataStore:
             "unit": r.unit,
             "aggregation": r.aggregation,
             "weight": r.weight,
-            "how": fd.how(),
+            "how": "a breakdown: rows are split by it" if r.is_dimension else fd.how(),
             "platforms": r.platforms,
             "aliases": r.aliases,
             "description": r.description,
             "hidden": r.hidden,
+            "is_dimension": r.is_dimension,
             "core": False,
             "updated_at": _f(r.updated_at),
         }
@@ -833,6 +989,7 @@ class DataStore:
     async def delete_all(self, org_id: uuid.UUID) -> dict[str, int]:
         async with self.db.begin() as conn:
             daily = await conn.execute(delete(data_daily).where(data_daily.c.org_id == org_id))
+            await conn.execute(delete(data_detail).where(data_detail.c.org_id == org_id))
             camps = await conn.execute(delete(data_campaigns).where(data_campaigns.c.org_id == org_id))
             clients = await conn.execute(delete(data_clients).where(data_clients.c.org_id == org_id))
             await conn.execute(delete(data_write_log).where(data_write_log.c.org_id == org_id))

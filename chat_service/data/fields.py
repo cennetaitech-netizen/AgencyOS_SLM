@@ -13,7 +13,7 @@ values, and an editor can correct it in the Fields screen.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -306,6 +306,13 @@ class Catalogue:
 
     defs: dict[str, FieldDef]
     aliases: dict[str, str]  # normalised header → field key
+    dimensions: dict[str, str] = field(default_factory=dict)  # normalised header → breakdown key (custom ones too)
+
+    def dimension(self, header: str) -> str | None:
+        """The breakdown a column is (ad group, keyword, device, … or one the organisation marked), if any."""
+        from chat_service.data.levels import dimension_for
+
+        return self.dimensions.get(header_norm(header)) or dimension_for(header)
 
     def resolve(self, header: str, values: list[Any]) -> tuple[FieldDef, bool]:
         """The field for a column, and whether it's new to the organisation."""

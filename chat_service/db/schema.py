@@ -516,6 +516,9 @@ data_daily = Table(
     Column("revenue", Numeric(18, 2), nullable=False, server_default="0"),
     Column("import_id", UUID(as_uuid=True), nullable=True),  # the import that last wrote this row, if any
     Column("extra", JSONB, nullable=True),  # every other column from the export: {field_key: value} (data_fields)
+    # campaign = imported or entered at campaign level; rollup = added up from finer rows (data_detail), replaced by a
+    # campaign-level import but never replacing one
+    Column("source", String(8), nullable=False, server_default="campaign"),
     _ts("updated_at"),
     CheckConstraint(
         "impressions >= 0 AND clicks >= 0 AND spend >= 0 AND conversions >= 0 AND revenue >= 0",
@@ -565,6 +568,32 @@ data_dashboards = Table(
 )
 
 
+# Rows below the campaign (ad group, keyword, device, age, …), each at its own level ("grain": its sorted dimension
+# keys). A query reads one grain only, so a keyword report and a device report for the same day never add up twice.
+data_detail = Table(
+    "data_detail",
+    metadata,
+    Column("org_id", UUID(as_uuid=True), primary_key=True),
+    Column("campaign_id", String(64), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("grain", String(200), primary_key=True),  # e.g. "ad_group|keyword|match_type"
+    Column("dims_key", String(32), primary_key=True),  # hash of dims
+    Column("dims", JSONB, nullable=False),  # {"ad_group": "Brand", "keyword": "zest shoes", "match_type": "Exact"}
+    Column("impressions", BigInteger, nullable=False, server_default="0"),
+    Column("clicks", BigInteger, nullable=False, server_default="0"),
+    Column("spend", Numeric(18, 2), nullable=False, server_default="0"),
+    Column("conversions", Numeric(18, 2), nullable=False, server_default="0"),
+    Column("revenue", Numeric(18, 2), nullable=False, server_default="0"),
+    Column("extra", JSONB, nullable=True),
+    Column("import_id", UUID(as_uuid=True), nullable=True),
+    _ts("updated_at"),
+    CheckConstraint(
+        "impressions >= 0 AND clicks >= 0 AND spend >= 0 AND conversions >= 0 AND revenue >= 0",
+        name="metrics_nonneg",
+    ),
+    Index("ix_data_detail_org_grain_day", "org_id", "grain", "day"),
+)
+
 data_fields = Table(
     "data_fields",
     metadata,
@@ -578,6 +607,7 @@ data_fields = Table(
     Column("aliases", JSONB, nullable=False),  # file headers seen for it
     Column("description", Text, nullable=True),
     Column("hidden", Boolean, nullable=False, server_default="false"),
+    Column("is_dimension", Boolean, nullable=False, server_default="false"),  # a level or breakdown (keyword, device)
     _ts("created_at"),
     _ts("updated_at"),
     CheckConstraint("unit IN ('money','count','number','percent','text')", name="unit_valid"),
