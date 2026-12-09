@@ -78,15 +78,18 @@ export function BarChart({ data }: { data: ChartData }) {
         const share = max > 0 && b.value ? b.value / max : 0;
         const value = formatMetric(b.value, data.unit, data.currency);
         return (
-          <li key={b.key} className="aos-bars__row" tabIndex={0} aria-label={`${b.name}: ${value}`}>
+          <li key={b.key} className="aos-bars__row" tabIndex={0} aria-label={`${b.name}: ${b.value == null ? "no value" : value}`}>
             <span className="aos-bars__name" title={b.name}>
               {b.name}
             </span>
             <span className="aos-bars__track">
-              <span
-                className={`aos-bars__bar${b.other ? " aos-bars__bar--other" : ""}`}
-                style={{ width: `calc((100% - 7.5em) * ${share.toFixed(4)})` }}
-              />
+              {/* Nothing to draw for a missing or zero value (e.g. impression share on a PMax campaign). */}
+              {share > 0 && (
+                <span
+                  className={`aos-bars__bar${b.other ? " aos-bars__bar--other" : ""}`}
+                  style={{ width: `calc((100% - 7.5em) * ${share.toFixed(4)})` }}
+                />
+              )}
               <span className="aos-bars__value">{value}</span>
             </span>
           </li>

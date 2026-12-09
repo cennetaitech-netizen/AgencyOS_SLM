@@ -241,7 +241,7 @@ async def test_chat_shows_a_chart_and_keeps_it_with_the_answer(make_app):
                 )
             ]
         ),
-        FakeTurn("Google Ads spend peaked on 3 November at 3000."),
+        FakeTurn("Google Ads spend peaked on 3 November at 3000, 4000 in all."),
     ]
     c, model = await make_app(turns)
     org = uuid.uuid4()
@@ -258,11 +258,18 @@ async def test_chat_shows_a_chart_and_keeps_it_with_the_answer(make_app):
     chart = dict(events)["chart"]
     assert chart["kind"] == "line" and chart["currency"] == "INR"
     assert [s["values"] for s in chart["series"]] == [[1000, 0, 3000], [500, 900, 0]]
-    assert dict(events)["message.end"]["quality_flags"] == {}  # 3000 is in the chart's figures
+    # 3000 is in the chart's figures, and the total 4000 in the summary the model was given
+    assert dict(events)["message.end"]["quality_flags"] == {}
 
-    # The model saw the same figures it charted.
+    # The model gets a summary of the chart the user sees, not the widget's data (which models paste into answers).
     tool_msg = [m for m in model.requests[1]["messages"] if m.get("role") == "tool"][-1]
-    assert json.loads(tool_msg["content"])["series"][0]["values"] == [1000, 0, 3000]
+    seen = json.loads(tool_msg["content"])
+    assert "displayed under your answer" in seen["shown_to_user"]
+    assert not {"x", "spec", "kind", "scope"} & seen.keys()
+    google = seen["series"][0]
+    assert google["highest"] == {"date": "2026-11-03", "value": 3000} and google["total"] == 4000
+    assert google["points_with_no_results"] == 1
+    assert "values" not in google
     assert "show_chart" in [t["function"]["name"] for t in model.requests[0]["tools"]]
 
     # Reopening the chat brings the chart back with the answer.
@@ -295,3 +302,23 @@ async def test_chart_tool_reports_bad_requests_to_the_model(make_app):
     errors = [json.loads(m["content"])["error"] for m in model.requests[1]["messages"] if m.get("role") == "tool"]
     assert "grouped by campaign, client or platform" in errors[0]
     assert "not found" in errors[1] and "list_clients" in errors[1]
+
+
+def test_chart_summary_for_the_model_by_kind():
+    from chat_service.data.charts import chart_for_model
+
+    base = {"title": "T", "metric_label": "Spend", "unit": "money", "currency": "INR", "metric": "spend"}
+    number = chart_for_model({**base, "kind": "number", "value": 110, "previous": 100, "change_pct": 10.0})
+    assert number["value"] == 110 and number["change_pct"] == 10.0 and "spec" not in number
+    bars = [
+        {"key": "a", "name": "Brand", "value": 5, "color": "x"},
+        {"key": "__other__", "name": "Other (2)", "value": 1},
+    ]
+    bar = chart_for_model({**base, "kind": "bar", "bars": bars, "note": "No results are stored for this date range."})
+    assert bar["bars"] == [{"name": "Brand", "value": 5}, {"name": "Other (2)", "value": 1}]
+    assert bar["note"].startswith("No results")
+    ratio = chart_for_model(
+        {**base, "metric": "roas", "kind": "line", "grain": "day", "x": ["2026-11-01", "2026-11-02"],
+         "series": [{"key": "all", "name": "ROAS", "values": [None, 2.5]}]}
+    )  # fmt: skip
+    assert ratio["series"][0]["last"] == {"date": "2026-11-02", "value": 2.5} and "total" not in ratio["series"][0]

@@ -89,6 +89,12 @@ describe("charts", () => {
     expect(screen.getByRole("listitem", { name: "Diwali Search: 4.25×" })).toBeInTheDocument();
     expect(screen.getByText("Other (3)")).toBeInTheDocument();
 
+    // A campaign with no value (impression share on PMax) gets no bar at all.
+    rerender(<ChartCard data={{ ...bars, bars: [bars.bars![0], { key: "pmax", name: "PMax", value: null }] }} />);
+    const empty = screen.getByRole("listitem", { name: "PMax: no value" });
+    expect(empty.querySelector(".aos-bars__bar")).toBeNull();
+    expect(screen.getByRole("listitem", { name: "Diwali Search: 4.25×" }).querySelector(".aos-bars__bar")).not.toBeNull();
+
     rerender(<ChartCard data={NUMBER()} />);
     expect(screen.getByText("₹110.00")).toBeInTheDocument();
     const delta = screen.getByText(/Up 10% on the 3 days before/);

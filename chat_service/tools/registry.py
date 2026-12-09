@@ -50,6 +50,9 @@ class Tool:
     preview_tool: str | None = None
     undo_tool: str | None = None
     emits: str | None = None  # the engine also sends the result to the widget as this event (e.g. "chart")
+    # What the model is given instead of the full result, e.g. a summary of a chart the user can already see, so the
+    # model doesn't copy the widget's data into its answer. The full result is still kept for the grounding check.
+    model_result: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def schema(self) -> dict[str, Any]:
         """What the model sees. Validation-only keywords are left out (arguments are still validated against

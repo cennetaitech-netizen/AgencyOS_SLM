@@ -816,8 +816,9 @@ def chart_tool(charts: Charts) -> Tool:
             "Show the user a chart of their campaign data; it appears with your answer. Use it when they ask for a "
             "chart, graph, trend or visual, or when a trend over time is the answer. kind: line = a measure over "
             "time (group day/week/month; split_by platform to compare platforms), bar = a measure by campaign, "
-            "client or platform, number = one figure with the change against the period before. Returns the "
-            "charted figures: describe the main point in a sentence or two instead of repeating every value."
+            "client or platform, number = one figure with the change against the period before. The user sees the "
+            "chart itself; you get a summary of it. Say the main point in a sentence or two, and never write out "
+            "the chart's data, JSON or a list of its values."
         ),
         parameters={
             "type": "object",
@@ -841,7 +842,52 @@ def chart_tool(charts: Charts) -> Tool:
             "additionalProperties": False,
         },
         handler=handler,
+        model_result=chart_for_model,
     )
+
+
+def _point(x: str, v: Any) -> dict[str, Any]:
+    return {"date" if len(x) == 10 else "period": x, "value": v}
+
+
+def chart_for_model(data: dict[str, Any]) -> dict[str, Any]:
+    """What the model learns from show_chart: that the chart is on screen, and its key figures. Not the widget's
+    data: models given a chart spec tend to paste it into the answer."""
+    out: dict[str, Any] = {
+        "shown_to_user": f'The {data["kind"]} chart "{data["title"]}" is displayed under your answer.',
+        "instructions": "Don't repeat the chart's data, JSON or a list of its values, and don't point to the "
+        "chart. Say the main point in a sentence or two (for example the peak, the trend, or days with no results).",
+    }
+    for k in ("metric_label", "unit", "currency", "date_from", "date_to", "data_as_of"):
+        if data.get(k):
+            out[k] = data[k]
+    if data.get("note"):
+        out["note"] = data["note"]
+    if data["kind"] == "number":
+        out.update({k: data[k] for k in ("value", "previous", "change_pct") if k in data})
+    elif data["kind"] == "bar":
+        out["bars"] = [{"name": b["name"], "value": b["value"]} for b in data.get("bars", [])]
+    elif data["kind"] == "line":
+        xs = data.get("x", [])
+        series = []
+        for s in data.get("series", []):
+            pts = [(x, v) for x, v in zip(xs, s["values"], strict=False) if v is not None]
+            with_results = [(x, v) for x, v in pts if v]
+            item: dict[str, Any] = {"name": s["name"], "points": len(xs)}
+            if with_results:
+                item["highest"] = _point(*max(with_results, key=lambda p: p[1]))
+                item["lowest"] = _point(*min(with_results, key=lambda p: p[1]))
+                item["first"] = _point(*with_results[0])
+                item["last"] = _point(*with_results[-1])
+            if data["metric"] in SUMMED:
+                item["total"] = round(sum(v for _, v in pts), 2)
+            empty = len(xs) - len(with_results)
+            if empty:
+                item["points_with_no_results"] = empty
+            series.append(item)
+        out["grain"] = data.get("grain")
+        out["series"] = series
+    return out
 
 
 def field_tools(charts: Charts) -> list[Tool]:

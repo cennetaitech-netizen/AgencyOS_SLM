@@ -191,7 +191,7 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
           <ImportPanel client={client} summary={summary} onImported={refresh} onDone={() => setTab("campaigns")} />
         )}
         {summary && tab === "campaigns" && <CampaignsPanel client={client} summary={summary} version={version} onChange={refresh} />}
-        {tab === "fields" && <FieldsPanel client={client} version={version} />}
+        {tab === "fields" && <FieldsPanel client={client} version={version} platforms={summary?.platforms ?? []} />}
         {tab === "history" && <HistoryPanel client={client} version={version} />}
       </div>
 
@@ -1206,7 +1206,16 @@ function HistoryPanel({ client, version }: { client: ChatApiClient; version: num
 
 /** Every field the organisation has: the core measures, and every other column kept from imports, with how each
  * adds up. Editors can correct a field's name, type, rule and description, or hide it. */
-function FieldsPanel({ client, version }: { client: ChatApiClient; version: number }) {
+function FieldsPanel({
+  client,
+  version,
+  platforms,
+}: {
+  client: ChatApiClient;
+  version: number;
+  platforms: { id: string; label: string }[];
+}) {
+  const platformName = (id: string) => platforms.find((p) => p.id === id)?.label ?? id;
   const [data, setData] = useState<{ core: CoreField[]; fields: CatalogueField[]; can_edit: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -1305,7 +1314,7 @@ function FieldsPanel({ client, version }: { client: ChatApiClient; version: numb
                       </th>
                       <td>{UNIT_LABELS[f.unit]}</td>
                       <td>{f.how}</td>
-                      <td>{f.platforms.join(", ") || "–"}</td>
+                      <td>{f.platforms.map(platformName).join(", ") || "–"}</td>
                       <td className="aos-small">{f.aliases.join(", ")}</td>
                       {data.can_edit && (
                         <td>

@@ -83,6 +83,7 @@ describe("every imported column", () => {
     render(<DataPage client={client} />);
     await user.click(await screen.findByRole("tab", { name: "Fields" }));
     expect(await screen.findByText("3 fields")).toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /Search impr. share/ })).toHaveTextContent("Google Ads"); // the name, not google_ads
     await user.type(screen.getByLabelText("Find a field"), "impression share");
     expect(screen.getByText("1 field of 3")).toBeInTheDocument();
     expect(screen.queryByRole("row", { name: /Reach/ })).toBeNull();

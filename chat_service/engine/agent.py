@@ -386,7 +386,12 @@ class ChatEngine:
                             "error": result.error,
                         }
                     )
-                    messages.append({"role": "tool", "tool_call_id": call.id, "content": result.for_model()})
+                    content = result.for_model()
+                    if result.ok and tool is not None and tool.model_result and isinstance(result.data, dict):
+                        summary = tool.model_result(result.data)
+                        turn.sources.append(summary)  # figures worked out for the model (e.g. totals) are grounded
+                        content = json.dumps(summary, default=str, separators=(",", ":"))
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
 
             refusal = turn.visible.strip().startswith(REFUSAL_SENTENCE)
             charge = not (refusal and not s.bill_refusals)
