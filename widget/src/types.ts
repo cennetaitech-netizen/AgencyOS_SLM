@@ -245,6 +245,8 @@ export interface DataSummary {
   can_edit: boolean;
   can_delete: boolean;
   assistant_reads_this_data: boolean;
+  /** This person sees only some of the agency's clients (their admin chose which). */
+  limited_to_some_clients?: boolean;
   platforms: { id: string; label: string }[];
   fields: DataField[];
   max_upload_bytes: number;
@@ -564,6 +566,8 @@ export interface TeamMember {
   sign_in: ("sso" | "password")[];
   disabled: boolean;
   can_reset_password: boolean;
+  /** The clients this person may see (null = every client). Admins always see every client. */
+  client_ids?: string[] | null;
 }
 
 export interface SSOSettings {
@@ -585,4 +589,62 @@ export interface TeamAccount {
   sso: SSOSettings | null;
   redirect_uri: string;
   platform: { google: boolean; microsoft: boolean };
+}
+
+// ------------------------------------------------------------------ ad platform connections
+
+export interface ConnectorPlatform {
+  platform: string;
+  label: string;
+  /** Its app keys are set on this server; otherwise it shows as needing setup. */
+  configured: boolean;
+  note: string;
+  levels: { key: string; label: string; default: boolean }[];
+}
+
+export interface ConnectionAccount {
+  id: string;
+  name: string;
+  currency: string | null;
+  timezone: string | null;
+  /** The client this account's figures belong to. */
+  client_name?: string;
+}
+
+export interface SyncRun {
+  run_id: string;
+  kind: "first" | "scheduled" | "manual";
+  status: "running" | "ok" | "error";
+  date_from: string | null;
+  date_to: string | null;
+  summary: Record<string, { name: string; from: string; to: string } & Record<string, unknown>> | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface Connection {
+  connection_id: string;
+  platform: string;
+  platform_label: string;
+  /** Who connected it on the platform (e.g. the Google account). */
+  name: string;
+  status: "setup" | "active" | "syncing" | "error" | "reconnect" | "paused";
+  accounts: ConnectionAccount[];
+  settings: { levels: string[]; history_days?: number; conversion_action?: string | null };
+  last_sync_at: string | null;
+  last_success_at: string | null;
+  synced_through: string | null;
+  last_error: string | null;
+  sync_requested: boolean;
+  created_at: string;
+  last_run: SyncRun | null;
+}
+
+export interface ConnectionChanges {
+  accounts?: { id: string; client_name: string }[];
+  levels?: string[];
+  history_days?: number;
+  conversion_action?: string | null;
+  paused?: boolean;
 }

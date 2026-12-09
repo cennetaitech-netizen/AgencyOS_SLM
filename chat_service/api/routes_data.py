@@ -112,6 +112,8 @@ def _errors(fn):
 def register_data_routes(app: FastAPI, services, principal, audited) -> None:
     def can_edit(p: Principal, svc) -> bool:
         s = svc.settings
+        if p.restricted:  # limited to some clients: imports and edits could touch any client, so read only
+            return False
         return p.has_role(s.data_editor_role) or p.has_role(s.org_admin_role) or p.has_role(s.staff_role)
 
     async def editor(p: Principal = Depends(principal), svc=Depends(services)) -> Principal:
@@ -120,7 +122,7 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         return p
 
     async def admin(p: Principal = Depends(principal), svc=Depends(services)) -> Principal:
-        if not (p.has_role(svc.settings.org_admin_role) or p.has_role(svc.settings.staff_role)):
+        if p.restricted or not (p.has_role(svc.settings.org_admin_role) or p.has_role(svc.settings.staff_role)):
             raise HTTPException(403, "only an org admin can delete clients or all data")
         return p
 
@@ -129,10 +131,12 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
     @app.get("/chat/data/summary")
     async def data_summary(p: Principal = Depends(principal), svc=Depends(services)) -> dict[str, Any]:
         return {
-            **(await svc.data.summary(p.org_id)),
+            **(await svc.data.for_clients(p.client_ids).summary(p.org_id)),
             "can_edit": can_edit(p, svc),
-            "can_delete": p.has_role(svc.settings.org_admin_role) or p.has_role(svc.settings.staff_role),
+            "can_delete": not p.restricted
+            and (p.has_role(svc.settings.org_admin_role) or p.has_role(svc.settings.staff_role)),
             "assistant_reads_this_data": svc.settings.product_adapter == "store",
+            "limited_to_some_clients": p.restricted,
             "platforms": [{"id": k, "label": PLATFORM_LABELS[k]} for k in PLATFORMS],
             "fields": list(FIELDS),
             "max_upload_bytes": svc.settings.data_import_max_bytes,
@@ -150,35 +154,35 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
     @app.post("/chat/data/sample", dependencies=[audited("data_sample_loaded", "self")])
     @_errors
     async def data_load_sample(p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.data.load_sample(p.org_id)
+        return await svc.data.for_clients(p.client_ids).load_sample(p.org_id)
 
     @app.delete("/chat/data/all", dependencies=[audited("data_deleted_all", "self")])
     @_errors
     async def data_delete_all(p: Principal = Depends(admin), svc=Depends(services)):
-        return await svc.data.delete_all(p.org_id)
+        return await svc.data.for_clients(p.client_ids).delete_all(p.org_id)
 
     # ------------------------------------------------------------------ clients
 
     @app.get("/chat/data/clients")
     async def data_clients(p: Principal = Depends(principal), svc=Depends(services)):
-        return {"clients": await svc.data.list_clients(p.org_id)}
+        return {"clients": await svc.data.for_clients(p.client_ids).list_clients(p.org_id)}
 
     @app.post("/chat/data/clients", status_code=201, dependencies=[audited("data_client_created", "self")])
     @_errors
     async def data_create_client(body: ClientBody, p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.data.create_client(p.org_id, body.name)
+        return await svc.data.for_clients(p.client_ids).create_client(p.org_id, body.name)
 
     @app.patch("/chat/data/clients/{client_id}", dependencies=[audited("data_client_renamed", "self")])
     @_errors
     async def data_rename_client(
         client_id: str, body: ClientBody, p: Principal = Depends(editor), svc=Depends(services)
     ):
-        return await svc.data.rename_client(p.org_id, client_id, body.name)
+        return await svc.data.for_clients(p.client_ids).rename_client(p.org_id, client_id, body.name)
 
     @app.delete("/chat/data/clients/{client_id}", dependencies=[audited("data_client_deleted", "self")])
     @_errors
     async def data_delete_client(client_id: str, p: Principal = Depends(admin), svc=Depends(services)):
-        return await svc.data.delete_client(p.org_id, client_id)
+        return await svc.data.for_clients(p.client_ids).delete_client(p.org_id, client_id)
 
     # ------------------------------------------------------------------ campaigns and daily results
 
@@ -188,24 +192,26 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         p: Principal = Depends(principal),
         svc=Depends(services),
     ):
-        return {"campaigns": await svc.data.list_campaigns(p.org_id, client_id)}
+        return {"campaigns": await svc.data.for_clients(p.client_ids).list_campaigns(p.org_id, client_id)}
 
     @app.post("/chat/data/campaigns", status_code=201, dependencies=[audited("data_campaign_created", "self")])
     @_errors
     async def data_create_campaign(body: CampaignCreate, p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.data.save_campaign(p.org_id, body.model_dump())
+        return await svc.data.for_clients(p.client_ids).save_campaign(p.org_id, body.model_dump())
 
     @app.patch("/chat/data/campaigns/{campaign_id}", dependencies=[audited("data_campaign_updated", "self")])
     @_errors
     async def data_update_campaign(
         campaign_id: str, body: CampaignUpdate, p: Principal = Depends(editor), svc=Depends(services)
     ):
-        return await svc.data.save_campaign(p.org_id, body.model_dump(exclude_unset=True), campaign_id)
+        return await svc.data.for_clients(p.client_ids).save_campaign(
+            p.org_id, body.model_dump(exclude_unset=True), campaign_id
+        )
 
     @app.delete("/chat/data/campaigns/{campaign_id}", dependencies=[audited("data_campaign_deleted", "self")])
     @_errors
     async def data_delete_campaign(campaign_id: str, p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.data.delete_campaign(p.org_id, campaign_id)
+        return await svc.data.for_clients(p.client_ids).delete_campaign(p.org_id, campaign_id)
 
     @app.get("/chat/data/campaigns/{campaign_id}/daily")
     @_errors
@@ -215,20 +221,23 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         p: Principal = Depends(principal),
         svc=Depends(services),
     ):
-        campaign = await svc.data.get_campaign(p.org_id, campaign_id)
-        return {"campaign": campaign, "days": await svc.data.list_daily(p.org_id, campaign_id, limit)}
+        campaign = await svc.data.for_clients(p.client_ids).get_campaign(p.org_id, campaign_id)
+        return {
+            "campaign": campaign,
+            "days": await svc.data.for_clients(p.client_ids).list_daily(p.org_id, campaign_id, limit),
+        }
 
     @app.put("/chat/data/campaigns/{campaign_id}/daily/{day}", dependencies=[audited("data_daily_saved", "self")])
     @_errors
     async def data_put_daily(
         campaign_id: str, day: date, body: DailyBody, p: Principal = Depends(editor), svc=Depends(services)
     ):
-        return await svc.data.put_daily(p.org_id, campaign_id, day, body.model_dump())
+        return await svc.data.for_clients(p.client_ids).put_daily(p.org_id, campaign_id, day, body.model_dump())
 
     @app.delete("/chat/data/campaigns/{campaign_id}/daily/{day}", dependencies=[audited("data_daily_deleted", "self")])
     @_errors
     async def data_delete_daily(campaign_id: str, day: date, p: Principal = Depends(editor), svc=Depends(services)):
-        await svc.data.delete_daily(p.org_id, campaign_id, day)
+        await svc.data.for_clients(p.client_ids).delete_daily(p.org_id, campaign_id, day)
         return {"deleted": True}
 
     # ------------------------------------------------------------------ file imports
@@ -244,18 +253,20 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         """Upload a file as the request body. Nothing is saved to the campaign data until the import is committed."""
         body = await request.body()
         table = read_table(body, filename)
-        result = await svc.data.create_import(p.org_id, p.user_id, p.display_name, filename, table)
+        result = await svc.data.for_clients(p.client_ids).create_import(
+            p.org_id, p.user_id, p.display_name, filename, table
+        )
         await svc.audit.record(p, "data_import_uploaded", p.org_id, {"filename": filename, "bytes": len(body)})
         return result
 
     @app.get("/chat/data/imports")
     async def data_imports(p: Principal = Depends(principal), svc=Depends(services)):
-        return {"imports": await svc.data.list_imports(p.org_id)}
+        return {"imports": await svc.data.for_clients(p.client_ids).list_imports(p.org_id)}
 
     @app.get("/chat/data/imports/{import_id}")
     @_errors
     async def data_import(import_id: uuid.UUID, p: Principal = Depends(principal), svc=Depends(services)):
-        return await svc.data.get_import(p.org_id, import_id)
+        return await svc.data.for_clients(p.client_ids).get_import(p.org_id, import_id)
 
     @app.put("/chat/data/imports/{import_id}/mapping")
     @_errors
@@ -265,7 +276,7 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
         unknown = set(body.mapping) - set(FIELDS)
         if unknown:
             raise HTTPException(422, f"unknown fields: {', '.join(sorted(unknown))}")
-        return await svc.data.remap_import(
+        return await svc.data.for_clients(p.client_ids).remap_import(
             p.org_id,
             import_id,
             body.mapping,
@@ -280,12 +291,14 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
     async def data_import_commit(
         import_id: uuid.UUID, body: CommitBody, p: Principal = Depends(editor), svc=Depends(services)
     ):
-        return await svc.data.commit_import(p.org_id, import_id, body.client_name, body.platform)
+        return await svc.data.for_clients(p.client_ids).commit_import(
+            p.org_id, import_id, body.client_name, body.platform
+        )
 
     @app.delete("/chat/data/imports/{import_id}")
     @_errors
     async def data_import_discard(import_id: uuid.UUID, p: Principal = Depends(editor), svc=Depends(services)):
-        await svc.data.discard_import(p.org_id, import_id)
+        await svc.data.for_clients(p.client_ids).discard_import(p.org_id, import_id)
         return {"discarded": True}
 
     # ------------------------------------------------------------------ the field catalogue
@@ -294,12 +307,12 @@ def register_data_routes(app: FastAPI, services, principal, audited) -> None:
     async def data_fields(p: Principal = Depends(principal), svc=Depends(services)):
         return {
             "core": [{**f, "core": True} for f in CORE_FIELDS],
-            "fields": await svc.data.list_fields(p.org_id),
-            "breakdowns": await svc.charts.breakdowns(p.org_id),
+            "fields": await svc.data.for_clients(p.client_ids).list_fields(p.org_id),
+            "breakdowns": await svc.charts.for_clients(p.client_ids).breakdowns(p.org_id),
             "can_edit": can_edit(p, svc),
         }
 
     @app.patch("/chat/data/fields/{key}", dependencies=[audited("data_field_updated", "self")])
     @_errors
     async def data_field_update(key: str, body: FieldUpdate, p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.data.update_field(p.org_id, key, body.model_dump(exclude_unset=True))
+        return await svc.data.for_clients(p.client_ids).update_field(p.org_id, key, body.model_dump(exclude_unset=True))

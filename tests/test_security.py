@@ -32,6 +32,9 @@ PUBLIC = {
     ("POST", "/auth/logout"),
     ("GET", "/dev-idp/authorize"),  # the pretend SSO provider: 404 unless CHAT_DEV_IDP in dev/test
     ("POST", "/dev-idp/authorize"),
+    # Ad platforms send the browser back here; only the one-time state from a signed-in start says whose org it is.
+    ("GET", "/chat/connectors/callback"),
+    ("GET", "/chat/connectors/sample/authorize"),  # the pretend ad platform: 404 unless CHAT_SAMPLE_CONNECTOR
 }
 
 

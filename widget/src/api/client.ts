@@ -31,6 +31,11 @@ import type {
   ImportPreview,
   Breakdown,
   CatalogueField,
+  Connection,
+  ConnectionAccount,
+  ConnectionChanges,
+  ConnectorPlatform,
+  SyncRun,
   CoreField,
   FieldChanges,
   ChartData,
@@ -323,6 +328,36 @@ export class ChatApiClient {
     return this.request<string>("GET", "/chat/data/template.csv");
   }
 
+  // ---------------------------------------------------------------- ad platform connections
+
+  listConnectors() {
+    return this.request<{ platforms: ConnectorPlatform[]; connections: Connection[]; can_manage: boolean }>(
+      "GET",
+      "/chat/connectors",
+    );
+  }
+  /** The platform's sign-in address; the browser goes there and comes back to /?connection=<id>. */
+  startConnector(platform: string) {
+    return this.request<{ authorize_url: string }>("POST", `/chat/connectors/${encodeURIComponent(platform)}/start`);
+  }
+  connectorAccounts(connectionId: string) {
+    return this.request<{ accounts: ConnectionAccount[] }>("GET", `/chat/connectors/${connectionId}/accounts`).then(
+      (r) => r.accounts,
+    );
+  }
+  updateConnection(connectionId: string, changes: ConnectionChanges) {
+    return this.request<Connection>("PATCH", `/chat/connectors/${connectionId}`, changes);
+  }
+  syncConnection(connectionId: string) {
+    return this.request<Connection>("POST", `/chat/connectors/${connectionId}/sync`);
+  }
+  connectionRuns(connectionId: string) {
+    return this.request<{ runs: SyncRun[] }>("GET", `/chat/connectors/${connectionId}/runs`).then((r) => r.runs);
+  }
+  disconnect(connectionId: string) {
+    return this.request("DELETE", `/chat/connectors/${connectionId}`);
+  }
+
   // ---------------------------------------------------------------- the field catalogue
 
   listFields() {
@@ -407,6 +442,14 @@ export class ChatApiClient {
   }
   removeMember(userId: string) {
     return this.request("DELETE", `/chat/team/members/${userId}`);
+  }
+  /** Limit someone to some clients (null = every client): they then only view those clients' data. */
+  setMemberClients(userId: string, clientIds: string[] | null) {
+    return this.request<{ user_id: string; client_ids: string[] | null }>(
+      "PUT",
+      `/chat/team/members/${userId}/clients`,
+      { client_ids: clientIds },
+    );
   }
   resetMemberPassword(userId: string) {
     return this.request<{ temporary_password?: string }>("POST", `/chat/team/members/${userId}/password`, { generate_password: true });

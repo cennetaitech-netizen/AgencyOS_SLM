@@ -32,6 +32,7 @@ from chat_service.billing.subscriptions import SubscriptionService
 from chat_service.billing.tokenizer import build_tokenizer
 from chat_service.billing.wallet import WalletError, WalletService
 from chat_service.config import Settings, get_settings, production_problems
+from chat_service.connectors.service import ConnectorService
 from chat_service.crypto import FieldCipher
 from chat_service.data.charts import Charts
 from chat_service.data.store import DataStore
@@ -109,6 +110,7 @@ class Services:
         self.wallet = WalletService(db, settings)
         self.cipher = FieldCipher(settings.data_encryption_keys)
         self.conversations = ConversationStore(db, self.cipher)
+        self.connectors = ConnectorService(db, settings, self.data, self.cipher)
         self.orgs = OrgSettingsStore(db)
         self.accounts: AccountStore | None = None
         self.dev_idp: DevIdP | None = None
@@ -662,6 +664,9 @@ def create_app(
     from chat_service.api.routes_charts import register_chart_routes
 
     register_chart_routes(app, services, principal, audited)
+    from chat_service.api.routes_connectors import register_connector_routes
+
+    register_connector_routes(app, services, principal, audited)
     from chat_service.accounts.dev_idp import register_dev_idp
     from chat_service.accounts.routes import register_account_routes
 
@@ -672,7 +677,13 @@ def create_app(
 
     @app.get("/chat/me")
     async def me(p: Principal = Depends(principal)):
-        return {"user_id": str(p.user_id), "org_id": str(p.org_id), "display_name": p.display_name, "roles": p.roles}
+        return {
+            "user_id": str(p.user_id),
+            "org_id": str(p.org_id),
+            "display_name": p.display_name,
+            "roles": p.roles,
+            "client_ids": p.client_ids,  # None = every client
+        }
 
     @app.post("/chat/admin/invites", status_code=201, dependencies=[audited("invite_created", target="global")])
     async def admin_create_invite(

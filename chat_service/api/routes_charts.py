@@ -38,7 +38,8 @@ class DashboardUpdate(BaseModel):
 def register_chart_routes(app: FastAPI, services, principal, audited) -> None:
     async def editor(p: Principal = Depends(principal), svc=Depends(services)) -> Principal:
         s = svc.settings
-        if not (p.has_role(s.data_editor_role) or p.has_role(s.org_admin_role) or p.has_role(s.staff_role)):
+        allowed = p.has_role(s.data_editor_role) or p.has_role(s.org_admin_role) or p.has_role(s.staff_role)
+        if p.restricted or not allowed:  # dashboards are shared by the whole agency
             raise HTTPException(403, "your role can view dashboards but not change them")
         return p
 
@@ -46,7 +47,7 @@ def register_chart_routes(app: FastAPI, services, principal, audited) -> None:
     @_errors
     async def chart_query(body: QueryBody, p: Principal = Depends(principal), svc=Depends(services)) -> dict[str, Any]:
         org = await svc.orgs.get(p.org_id)
-        return await svc.charts.run(
+        return await svc.charts.for_clients(p.client_ids).run(
             p.org_id,
             body.chart,
             body.range,
@@ -59,35 +60,38 @@ def register_chart_routes(app: FastAPI, services, principal, audited) -> None:
     async def dashboards(p: Principal = Depends(principal), svc=Depends(services)):
         s = svc.settings
         return {
-            "dashboards": await svc.charts.list_dashboards(p.org_id),
-            "can_edit": p.has_role(s.data_editor_role) or p.has_role(s.org_admin_role) or p.has_role(s.staff_role),
+            "dashboards": await svc.charts.for_clients(p.client_ids).list_dashboards(p.org_id),
+            "can_edit": not p.restricted
+            and (p.has_role(s.data_editor_role) or p.has_role(s.org_admin_role) or p.has_role(s.staff_role)),
         }
 
     @app.post("/chat/dashboards", status_code=201, dependencies=[audited("dashboard_created", "self")])
     @_errors
     async def create_dashboard(body: NewDashboard, p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.charts.create_dashboard(p.org_id, p.user_id, body.name, body.starter)
+        return await svc.charts.for_clients(p.client_ids).create_dashboard(p.org_id, p.user_id, body.name, body.starter)
 
     @app.get("/chat/dashboards/{dashboard_id}")
     @_errors
     async def get_dashboard(dashboard_id: uuid.UUID, p: Principal = Depends(principal), svc=Depends(services)):
-        return await svc.charts.get_dashboard(p.org_id, dashboard_id)
+        return await svc.charts.for_clients(p.client_ids).get_dashboard(p.org_id, dashboard_id)
 
     @app.patch("/chat/dashboards/{dashboard_id}", dependencies=[audited("dashboard_updated", "self")])
     @_errors
     async def update_dashboard(
         dashboard_id: uuid.UUID, body: DashboardUpdate, p: Principal = Depends(editor), svc=Depends(services)
     ):
-        return await svc.charts.update_dashboard(p.org_id, dashboard_id, body.name, body.filters, body.tiles)
+        return await svc.charts.for_clients(p.client_ids).update_dashboard(
+            p.org_id, dashboard_id, body.name, body.filters, body.tiles
+        )
 
     @app.post(
         "/chat/dashboards/{dashboard_id}/tiles", status_code=201, dependencies=[audited("dashboard_tile_added", "self")]
     )
     @_errors
     async def add_tile(dashboard_id: uuid.UUID, body: ChartSpec, p: Principal = Depends(editor), svc=Depends(services)):
-        return await svc.charts.add_tile(p.org_id, dashboard_id, body)
+        return await svc.charts.for_clients(p.client_ids).add_tile(p.org_id, dashboard_id, body)
 
     @app.delete("/chat/dashboards/{dashboard_id}", status_code=204, dependencies=[audited("dashboard_deleted", "self")])
     @_errors
     async def delete_dashboard(dashboard_id: uuid.UUID, p: Principal = Depends(editor), svc=Depends(services)) -> None:
-        await svc.charts.delete_dashboard(p.org_id, dashboard_id)
+        await svc.charts.for_clients(p.client_ids).delete_dashboard(p.org_id, dashboard_id)

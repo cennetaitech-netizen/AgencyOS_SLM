@@ -85,6 +85,15 @@ class Settings(BaseSettings):
     microsoft_client_id: str = ""  # "Continue with Microsoft" (a multi-tenant app registration in Entra ID)
     microsoft_client_secret: str = Field(default="", repr=False)
     dev_idp: bool = False  # a built-in pretend SSO provider for local testing (dev/test environments only)
+    # Ad platform connectors (chat_service/connectors/). A platform shows as "needs setup" until its app is set here.
+    google_ads_client_id: str = ""  # an OAuth client in the Google Cloud project that has Google Ads API access
+    google_ads_client_secret: str = Field(default="", repr=False)
+    google_ads_login_customer_id: str = ""  # a manager (MCC) account to reach client accounts through, digits only
+    meta_app_id: str = ""  # a Meta app with Advanced Access to ads_read
+    meta_app_secret: str = Field(default="", repr=False)
+    sample_connector: bool = False  # a pretend ad platform for trying connections locally (dev/test only)
+    connector_sync_hours: int = 6  # how often each connection pulls (recent days are always pulled again)
+    connector_history_days: int = 90  # how far back the first pull goes
     login_lock_after: int = 8  # failed password attempts before the account is locked for a while
     login_lock_minutes: int = 15
     # "invite": sign-in with signed invite links, for a hosted test site before the product's own sign-in exists
@@ -178,6 +187,8 @@ def production_problems(s: Settings) -> list[str]:
         problems.append("CHAT_AUTH_PROVIDER=invite is for test sites; production uses the product's sign-in")
     if s.dev_idp:
         problems.append("CHAT_DEV_IDP=true (a pretend SSO provider anyone can sign in with) is not allowed")
+    if s.sample_connector:
+        problems.append("CHAT_SAMPLE_CONNECTOR=true (a pretend ad platform with made-up figures) is not allowed")
     if s.auth_provider == "accounts" and not s.public_base_url.startswith("https://"):
         problems.append("CHAT_PUBLIC_BASE_URL must be the site's https:// address (SSO redirects, secure cookies)")
     if s.product_adapter == "mock":

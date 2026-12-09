@@ -154,6 +154,7 @@ class ActionService:
             org_timezone=org.timezone,
             org_currency=org.currency,
             user_credential=principal.credential,
+            client_ids=principal.client_ids,
         )
 
     def _role_ok(self, rules: ActionRules, spec: ActionSpec, principal: Principal) -> bool:

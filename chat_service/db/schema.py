@@ -728,3 +728,56 @@ auth_login_states = Table(
     Column("return_to", String(255), nullable=True),
     _ts("expires_at", default_now=False),
 )
+
+
+# A link to an ad platform (Google Ads, Meta, …) that pulls an organisation's figures on a schedule.
+data_connections = Table(
+    "data_connections",
+    metadata,
+    Column("connection_id", UUID(as_uuid=True), primary_key=True),
+    Column("org_id", UUID(as_uuid=True), nullable=False, index=True),
+    Column("platform", String(32), nullable=False),  # google_ads | meta | sample
+    Column("name", String(200), nullable=False),  # who it was connected as, e.g. the Google account's email
+    Column("status", String(16), nullable=False),  # setup | active | syncing | error | reconnect | paused
+    Column("credentials", JSONB, nullable=True),  # tokens, encrypted with the data key; never sent to the browser
+    Column("accounts", JSONB, nullable=False),  # chosen ad accounts: [{id, name, currency, timezone, client_name}]
+    Column("settings", JSONB, nullable=False),  # {levels: [...], history_days, conversion_action, ...}
+    Column("last_sync_at", DateTime(timezone=True), nullable=True),
+    Column("last_success_at", DateTime(timezone=True), nullable=True),
+    Column("synced_through", Date, nullable=True),  # the last day pulled successfully
+    Column("last_error", Text, nullable=True),
+    Column("sync_requested", Boolean, nullable=False, server_default="false"),
+    Column("claimed_at", DateTime(timezone=True), nullable=True),  # a sync is running (stale after an hour)
+    Column("created_by", UUID(as_uuid=True), nullable=True),
+    _ts("created_at"),
+    _ts("updated_at"),
+)
+
+data_sync_runs = Table(
+    "data_sync_runs",
+    metadata,
+    Column("run_id", UUID(as_uuid=True), primary_key=True),
+    Column("connection_id", UUID(as_uuid=True), nullable=False, index=True),
+    Column("org_id", UUID(as_uuid=True), nullable=False),
+    Column("kind", String(16), nullable=False),  # first | scheduled | manual
+    Column("status", String(16), nullable=False),  # running | ok | error
+    Column("date_from", Date, nullable=True),
+    Column("date_to", Date, nullable=True),
+    Column("summary", JSONB, nullable=True),  # rows per account and level
+    Column("error", Text, nullable=True),
+    _ts("started_at"),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+)
+
+# A sign-in to an ad platform in progress: binds the platform's redirect back to the person and organisation.
+data_connect_states = Table(
+    "data_connect_states",
+    metadata,
+    Column("state", String(64), primary_key=True),
+    Column("org_id", UUID(as_uuid=True), nullable=False),
+    Column("user_id", UUID(as_uuid=True), nullable=False),
+    Column("platform", String(32), nullable=False),
+    Column("verifier", String(128), nullable=True),  # PKCE
+    Column("redirect_uri", Text, nullable=False),
+    _ts("created_at"),
+)

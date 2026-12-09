@@ -31,6 +31,7 @@ class ToolContext:
     org_timezone: str = "UTC"
     org_currency: str = "USD"
     user_credential: str | None = field(default=None, repr=False)  # forwarded to the product API
+    client_ids: tuple[str, ...] | None = None  # a member limited to some clients (None = every client)
 
 
 Handler = Callable[[ToolContext, dict[str, Any]], Awaitable[dict[str, Any]]]

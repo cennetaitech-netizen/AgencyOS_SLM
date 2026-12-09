@@ -17,6 +17,14 @@ services:
       CHAT_GOOGLE_CLIENT_SECRET: ${CHAT_GOOGLE_CLIENT_SECRET:-}
       CHAT_MICROSOFT_CLIENT_ID: ${CHAT_MICROSOFT_CLIENT_ID:-}
       CHAT_MICROSOFT_CLIENT_SECRET: ${CHAT_MICROSOFT_CLIENT_SECRET:-}
+      # Ad platform connections (Data → Connections). Each platform shows "Needs setup" until its app keys are set.
+      CHAT_GOOGLE_ADS_CLIENT_ID: ${CHAT_GOOGLE_ADS_CLIENT_ID:-}
+      CHAT_GOOGLE_ADS_CLIENT_SECRET: ${CHAT_GOOGLE_ADS_CLIENT_SECRET:-}
+      CHAT_GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${CHAT_GOOGLE_ADS_LOGIN_CUSTOMER_ID:-}
+      CHAT_META_APP_ID: ${CHAT_META_APP_ID:-}
+      CHAT_META_APP_SECRET: ${CHAT_META_APP_SECRET:-}
+      # A pretend ad platform with made-up figures, for trying connections without real keys. Never in production.
+      CHAT_SAMPLE_CONNECTOR: ${CHAT_SAMPLE_CONNECTOR:-true}
       CHAT_WEB_DIR: /app/web
       CHAT_INVITE_SECRET: ${CHAT_INVITE_SECRET:?start the test site with ops/test-site.sh}
       CHAT_DATA_ENCRYPTION_KEYS: ${CHAT_DATA_ENCRYPTION_KEYS:?start the test site with ops/test-site.sh}

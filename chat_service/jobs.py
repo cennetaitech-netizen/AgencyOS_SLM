@@ -7,6 +7,7 @@
 * wallet invariant check: alert on any mismatch
 * chat actions: expire stale proposals and approval requests
 * subscriptions: close billing cycles that ended (invoice + renew), dunning (past due → suspended)
+* ad platform connections: pull those that are due or asked to (chat_service/connectors/)
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ from chat_service.billing.invoices import InvoiceService
 from chat_service.billing.subscriptions import SubscriptionService
 from chat_service.billing.wallet import WalletService
 from chat_service.config import Settings, get_settings
+from chat_service.connectors.service import ConnectorService
+from chat_service.crypto import FieldCipher
+from chat_service.data.store import DataStore
 from chat_service.db import create_engine
 from chat_service.db.schema import chat_wallets
 from chat_service.engine.store import ConversationStore, retention_cutoff
@@ -39,6 +43,7 @@ async def run_once(
     actions: ActionService | None = None,
     subscriptions: SubscriptionService | None = None,
     rollout: RolloutStore | None = None,
+    connectors: ConnectorService | None = None,
 ) -> dict[str, int]:
     result = {
         "reservations_expired": await wallet.expire_reservations(),
@@ -62,6 +67,8 @@ async def run_once(
     if rollout is not None:
         decision = await rollout.evaluate_canary(settings)
         result["canary_rolled_back"] = int(decision.get("decision") == "rolled_back")
+    if connectors is not None:
+        result["connections_synced"] = await connectors.run_due()
     return result
 
 
@@ -73,9 +80,12 @@ async def main(once: bool, interval_seconds: int) -> None:
     actions = ActionService(engine, settings, default_product_api(settings, engine))
     subscriptions = SubscriptionService(engine, settings, wallet, InvoiceService(engine, settings))
     rollout = RolloutStore(engine, settings.model_name)
+    connectors = ConnectorService(engine, settings, DataStore(engine), FieldCipher(settings.data_encryption_keys))
     try:
         while True:
-            log.info("jobs: %s", await run_once(wallet, conversations, settings, actions, subscriptions, rollout))
+            log.info(
+                "jobs: %s", await run_once(wallet, conversations, settings, actions, subscriptions, rollout, connectors)
+            )
             if once:
                 return
             await asyncio.sleep(interval_seconds)

@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { ApiError, type ChatApiClient } from "../api/client";
+import { ConnectionsPanel } from "./ConnectionsPanel";
 import type {
   Breakdown,
   CatalogueField,
@@ -21,9 +29,27 @@ import type {
 export interface DataPageProps {
   client: ChatApiClient;
   initialTab?: DataTab;
+  /** Back from a platform's sign-in page (see takeConnectionReturn). */
+  connectionReturn?: { connection?: string; error?: string } | null;
 }
 
-type DataTab = "import" | "campaigns" | "fields" | "history";
+type DataTab = "import" | "connections" | "campaigns" | "fields" | "history";
+
+/** A platform sign-in sends the browser back to /?connection=<id> or /?connection_error=…: read it once and tidy the
+ * address bar. */
+export function takeConnectionReturn(): {
+  connection?: string;
+  error?: string;
+} | null {
+  const url = new URL(window.location.href);
+  const connection = url.searchParams.get("connection") ?? undefined;
+  const error = url.searchParams.get("connection_error") ?? undefined;
+  if (!connection && !error) return null;
+  url.searchParams.delete("connection");
+  url.searchParams.delete("connection_error");
+  window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  return { connection, error };
+}
 
 const FIELD_LABELS: Record<DataField, string> = {
   date: "Date",
@@ -38,8 +64,18 @@ const FIELD_LABELS: Record<DataField, string> = {
   revenue: "Revenue",
 };
 const REQUIRED: DataField[] = ["date", "campaign", "spend"];
-const METRICS: (keyof DailyMetrics)[] = ["spend", "impressions", "clicks", "conversions", "revenue"];
-const STATUS_LABEL = { active: "Active", paused: "Paused", ended: "Ended" } as const;
+const METRICS: (keyof DailyMetrics)[] = [
+  "spend",
+  "impressions",
+  "clicks",
+  "conversions",
+  "revenue",
+];
+const STATUS_LABEL = {
+  active: "Active",
+  paused: "Paused",
+  ended: "Ended",
+} as const;
 const UNIT_LABELS: Record<FieldUnit, string> = {
   money: "Money",
   count: "Count",
@@ -62,14 +98,23 @@ const WEIGHT_LABELS: Record<FieldWeight, string> = {
 };
 
 const num = (n: number | null | undefined, digits = 2) =>
-  n == null ? "–" : n.toLocaleString(undefined, { maximumFractionDigits: digits });
+  n == null
+    ? "–"
+    : n.toLocaleString(undefined, { maximumFractionDigits: digits });
 const day = (iso: string | null | undefined) =>
-  iso ? new Date(iso.length === 10 ? iso + "T00:00:00" : iso).toLocaleDateString(undefined, { dateStyle: "medium" }) : "–";
+  iso
+    ? new Date(iso.length === 10 ? iso + "T00:00:00" : iso).toLocaleDateString(
+        undefined,
+        { dateStyle: "medium" },
+      )
+    : "–";
 const errorText = (e: unknown, fallback: string) =>
   e instanceof ApiError && typeof e.detail === "string" ? e.detail : fallback;
 /** "client" or "clients" for a count: 1 client, 0 clients, 3 clients. */
-const word = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
-const count = (n: number, one: string, many?: string) => `${num(n, 0)} ${word(n, one, many)}`;
+const word = (n: number, one: string, many = `${one}s`) =>
+  n === 1 ? one : many;
+const count = (n: number, one: string, many?: string) =>
+  `${num(n, 0)} ${word(n, one, many)}`;
 
 function download(name: string, text: string, type = "text/csv") {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -81,8 +126,14 @@ function download(name: string, text: string, type = "text/csv") {
 }
 
 /** The organisation's own campaign data: import files, add and edit by hand, and see what was imported. */
-export function DataPage({ client, initialTab = "import" }: DataPageProps) {
-  const [tab, setTab] = useState<DataTab>(initialTab);
+export function DataPage({
+  client,
+  initialTab = "import",
+  connectionReturn,
+}: DataPageProps) {
+  const [tab, setTab] = useState<DataTab>(
+    connectionReturn ? "connections" : initialTab,
+  );
   const [summary, setSummary] = useState<DataSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -100,7 +151,9 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
     setError(null);
     try {
       const r = await client.loadSampleData();
-      setNotice(`Loaded sample data: ${count(r.clients, "client")}, ${count(r.campaigns, "campaign")}, ${count(r.daily_rows, "day")} of results.`);
+      setNotice(
+        `Loaded sample data: ${count(r.clients, "client")}, ${count(r.campaigns, "campaign")}, ${count(r.daily_rows, "day")} of results.`,
+      );
       refresh();
     } catch (e) {
       setError(errorText(e, "Couldn't load the sample data."));
@@ -108,10 +161,17 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
   };
 
   const deleteAll = async () => {
-    if (!window.confirm("Delete all clients, campaigns and results for your organisation? This can't be undone.")) return;
+    if (
+      !window.confirm(
+        "Delete all clients, campaigns and results for your organisation? This can't be undone.",
+      )
+    )
+      return;
     try {
       const r = await client.deleteAllData();
-      setNotice(`Deleted ${count(r.clients, "client")}, ${count(r.campaigns, "campaign")} and ${count(r.daily_rows, "day")} of results.`);
+      setNotice(
+        `Deleted ${count(r.clients, "client")}, ${count(r.campaigns, "campaign")} and ${count(r.daily_rows, "day")} of results.`,
+      );
       refresh();
     } catch (e) {
       setError(errorText(e, "Couldn't delete the data."));
@@ -120,6 +180,7 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
 
   const tabs: [DataTab, string][] = [
     ["import", "Import a file"],
+    ["connections", "Connections"],
     ["campaigns", "Clients & campaigns"],
     ["fields", "Fields"],
     ["history", "Import history"],
@@ -131,30 +192,58 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
       <h2>Campaign data</h2>
       {summary && !summary.assistant_reads_this_data && (
         <p className="aos-banner aos-banner--warn" role="note">
-          The assistant on this server reads campaign data from elsewhere, not from this page.
+          The assistant on this server reads campaign data from elsewhere, not
+          from this page.
         </p>
       )}
       {summary && (
         <p className="aos-data-stats" aria-label="Data summary">
-          <span><strong>{num(summary.clients, 0)}</strong> {word(summary.clients, "client")}</span>
-          <span><strong>{num(summary.campaigns, 0)}</strong> {word(summary.campaigns, "campaign")}</span>
-          <span><strong>{num(summary.daily_rows, 0)}</strong> {word(summary.daily_rows, "day")} of results</span>
+          <span>
+            <strong>{num(summary.clients, 0)}</strong>{" "}
+            {word(summary.clients, "client")}
+          </span>
+          <span>
+            <strong>{num(summary.campaigns, 0)}</strong>{" "}
+            {word(summary.campaigns, "campaign")}
+          </span>
+          <span>
+            <strong>{num(summary.daily_rows, 0)}</strong>{" "}
+            {word(summary.daily_rows, "day")} of results
+          </span>
           {summary.date_from && (
             <span>
               {day(summary.date_from)} – {day(summary.date_to)}
             </span>
           )}
-          {summary.updated_at && <span className="aos-muted">Updated {new Date(summary.updated_at).toLocaleString()}</span>}
+          {summary.updated_at && (
+            <span className="aos-muted">
+              Updated {new Date(summary.updated_at).toLocaleString()}
+            </span>
+          )}
         </p>
       )}
-      {empty && (
+      {summary?.limited_to_some_clients && (
+        <p className="aos-banner" role="note">
+          {empty
+            ? "Your agency lets you see only some of its clients, and none of them has data yet. Ask your agency's admin if you need another client."
+            : "Your agency lets you see only some of its clients. You can view their data but not import or change it."}
+        </p>
+      )}
+      {empty && !summary?.limited_to_some_clients && (
         <div className="aos-notice">
           <p>
-            <strong>No data yet.</strong> Import an export from Google Ads, Meta or another platform, add campaigns by
-            hand{summary?.can_edit ? ", or load sample data to try the assistant." : "."}
+            <strong>No data yet.</strong> Import an export from Google Ads, Meta
+            or another platform, add campaigns by hand
+            {summary?.can_edit
+              ? ", or load sample data to try the assistant."
+              : "."}
           </p>
           {summary?.can_edit && (
-            <button type="button" className="aos-btn" onClick={() => void loadSample()}>
+            <button
+              type="button"
+              className="aos-btn"
+              onClick={() => void loadSample()}
+            >
               Load sample data
             </button>
           )}
@@ -187,20 +276,58 @@ export function DataPage({ client, initialTab = "import" }: DataPageProps) {
           </button>
         ))}
       </div>
-      <div role="tabpanel" id={`aos-data-panel-${tab}`} aria-labelledby={`aos-data-tab-${tab}`}>
+      <div
+        role="tabpanel"
+        id={`aos-data-panel-${tab}`}
+        aria-labelledby={`aos-data-tab-${tab}`}
+      >
         {summary && tab === "import" && (
-          <ImportPanel client={client} summary={summary} onImported={refresh} onDone={() => setTab("campaigns")} />
+          <ImportPanel
+            client={client}
+            summary={summary}
+            onImported={refresh}
+            onDone={() => setTab("campaigns")}
+          />
         )}
-        {summary && tab === "campaigns" && <CampaignsPanel client={client} summary={summary} version={version} onChange={refresh} />}
-        {tab === "fields" && <FieldsPanel client={client} version={version} platforms={summary?.platforms ?? []} />}
-        {tab === "history" && <HistoryPanel client={client} version={version} />}
+        {tab === "connections" && (
+          <ConnectionsPanel
+            client={client}
+            initialConnection={connectionReturn?.connection}
+            connectionError={connectionReturn?.error}
+            onSynced={refresh}
+          />
+        )}
+        {summary && tab === "campaigns" && (
+          <CampaignsPanel
+            client={client}
+            summary={summary}
+            version={version}
+            onChange={refresh}
+          />
+        )}
+        {tab === "fields" && (
+          <FieldsPanel
+            client={client}
+            version={version}
+            platforms={summary?.platforms ?? []}
+          />
+        )}
+        {tab === "history" && (
+          <HistoryPanel client={client} version={version} />
+        )}
       </div>
 
       {summary?.can_delete && !empty && (
         <section className="aos-data-danger">
           <h3>Delete everything</h3>
-          <p className="aos-muted">Removes every client, campaign and result for your organisation.</p>
-          <button type="button" className="aos-btn aos-btn--danger" onClick={() => void deleteAll()}>
+          <p className="aos-muted">
+            Removes every client, campaign and result for your organisation.
+          </p>
+          <button
+            type="button"
+            className="aos-btn aos-btn--danger"
+            onClick={() => void deleteAll()}
+          >
             Delete all data
           </button>
         </section>
@@ -231,18 +358,28 @@ function ImportPanel({
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    void client.listDataClients().then(setClients).catch(() => undefined);
+    void client
+      .listDataClients()
+      .then(setClients)
+      .catch(() => undefined);
   }, [client]);
 
   if (!summary.can_edit) {
-    return <p className="aos-muted">Your role can view this data but not import files. Ask an admin or planner.</p>;
+    return (
+      <p className="aos-muted">
+        Your role can view this data but not import files. Ask an admin or
+        planner.
+      </p>
+    );
   }
 
   const upload = async (file: File) => {
     setError(null);
     setPreview(null);
     if (file.size > summary.max_upload_bytes) {
-      setError(`The file is ${num(file.size / 1e6, 1)} MB; the limit is ${num(summary.max_upload_bytes / 1e6, 0)} MB.`);
+      setError(
+        `The file is ${num(file.size / 1e6, 1)} MB; the limit is ${num(summary.max_upload_bytes / 1e6, 0)} MB.`,
+      );
       return;
     }
     setBusy("Reading the file…");
@@ -261,7 +398,11 @@ function ImportPanel({
     setBusy("Checking again…");
     setError(null);
     try {
-      setPreview(await client.remapImport(preview.import_id, { [field]: header || null }));
+      setPreview(
+        await client.remapImport(preview.import_id, {
+          [field]: header || null,
+        }),
+      );
     } catch (e) {
       setError(errorText(e, "Couldn't change the column."));
     } finally {
@@ -275,7 +416,13 @@ function ImportPanel({
     setError(null);
     try {
       setPreview(
-        await client.remapImport(preview.import_id, {}, on ? { breakdown_columns: [column] } : { not_breakdown_columns: [column] }),
+        await client.remapImport(
+          preview.import_id,
+          {},
+          on
+            ? { breakdown_columns: [column] }
+            : { not_breakdown_columns: [column] },
+        ),
       );
     } catch (e) {
       setError(errorText(e, "Couldn't change the column."));
@@ -289,7 +436,13 @@ function ImportPanel({
     setBusy("Checking again…");
     setError(null);
     try {
-      setPreview(await client.remapImport(preview.import_id, {}, keep ? { keep_columns: [column] } : { skip_columns: [column] }));
+      setPreview(
+        await client.remapImport(
+          preview.import_id,
+          {},
+          keep ? { keep_columns: [column] } : { skip_columns: [column] },
+        ),
+      );
     } catch (e) {
       setError(errorText(e, "Couldn't change the column."));
     } finally {
@@ -303,7 +456,9 @@ function ImportPanel({
     setError(null);
     try {
       const done = await client.commitImport(preview.import_id, {
-        ...(preview.needs.includes("client") ? { client_name: clientName.trim() } : {}),
+        ...(preview.needs.includes("client")
+          ? { client_name: clientName.trim() }
+          : {}),
         ...(preview.needs.includes("platform") ? { platform } : {}),
       });
       setPreview(done);
@@ -316,14 +471,18 @@ function ImportPanel({
   };
 
   const cancel = async () => {
-    if (preview?.status === "preview") await client.discardImport(preview.import_id).catch(() => undefined);
+    if (preview?.status === "preview")
+      await client.discardImport(preview.import_id).catch(() => undefined);
     setPreview(null);
     setError(null);
   };
 
   const template = async () => {
     try {
-      download("agencyos-import-template.csv", await client.importTemplateCsv());
+      download(
+        "agencyos-import-template.csv",
+        await client.importTemplateCsv(),
+      );
     } catch {
       setError("Couldn't download the template.");
     }
@@ -336,18 +495,36 @@ function ImportPanel({
         <h3>Imported {preview.filename}</h3>
         <p className="aos-ok">
           Saved {count(r.daily_rows, "day")} of results
-          {r.new_campaigns ? `, with ${r.new_campaigns} new campaign${r.new_campaigns === 1 ? "" : "s"}` : ""}
-          {r.new_clients ? ` and ${r.new_clients} new client${r.new_clients === 1 ? "" : "s"}` : ""}.
-          {r.rows_rejected ? ` ${r.rows_rejected} row${r.rows_rejected === 1 ? " was" : "s were"} skipped because of errors.` : ""}
-          {r.detail_rows ? ` Kept ${count(r.detail_rows, "row")} at ${(r.level ?? "").toLowerCase()} level.` : ""}
+          {r.new_campaigns
+            ? `, with ${r.new_campaigns} new campaign${r.new_campaigns === 1 ? "" : "s"}`
+            : ""}
+          {r.new_clients
+            ? ` and ${r.new_clients} new client${r.new_clients === 1 ? "" : "s"}`
+            : ""}
+          .
+          {r.rows_rejected
+            ? ` ${r.rows_rejected} row${r.rows_rejected === 1 ? " was" : "s were"} skipped because of errors.`
+            : ""}
+          {r.detail_rows
+            ? ` Kept ${count(r.detail_rows, "row")} at ${(r.level ?? "").toLowerCase()} level.`
+            : ""}
           {r.campaign_days_kept
             ? ` ${count(r.campaign_days_kept, "campaign day")} already imported at campaign level kept ${r.campaign_days_kept === 1 ? "its" : "their"} figures.`
             : ""}
-          {r.extra_fields ? ` Also kept ${count(r.extra_fields, "other column")}${r.new_fields ? ` (${count(r.new_fields, "new field")} in the Fields tab)` : ""}.` : ""}
+          {r.extra_fields
+            ? ` Also kept ${count(r.extra_fields, "other column")}${r.new_fields ? ` (${count(r.new_fields, "new field")} in the Fields tab)` : ""}.`
+            : ""}
         </p>
-        <p className="aos-muted">The assistant can answer questions about it now, for example “How did my campaigns do last week?”</p>
+        <p className="aos-muted">
+          The assistant can answer questions about it now, for example “How did
+          my campaigns do last week?”
+        </p>
         <div className="aos-row">
-          <button type="button" className="aos-btn aos-btn--primary" onClick={() => setPreview(null)}>
+          <button
+            type="button"
+            className="aos-btn aos-btn--primary"
+            onClick={() => setPreview(null)}
+          >
             Import another file
           </button>
           <button type="button" className="aos-btn" onClick={onDone}>
@@ -363,9 +540,10 @@ function ImportPanel({
       <section>
         <h3>Import a file</h3>
         <p>
-          Upload a <strong>.csv</strong> or <strong>.xlsx</strong> export with one row per campaign per day: date,
-          campaign, spend, and ideally client, platform, impressions, clicks, conversions and revenue. Exports from Google
-          Ads, Meta, LinkedIn and DV360 work as they are.
+          Upload a <strong>.csv</strong> or <strong>.xlsx</strong> export with
+          one row per campaign per day: date, campaign, spend, and ideally
+          client, platform, impressions, clicks, conversions and revenue.
+          Exports from Google Ads, Meta, LinkedIn and DV360 work as they are.
         </p>
         <div className="aos-row">
           <label className="aos-btn aos-btn--primary aos-file">
@@ -381,13 +559,18 @@ function ImportPanel({
               }}
             />
           </label>
-          <button type="button" className="aos-btn aos-btn--link" onClick={() => void template()}>
+          <button
+            type="button"
+            className="aos-btn aos-btn--link"
+            onClick={() => void template()}
+          >
             Download a template
           </button>
         </div>
         <p className="aos-field__hint">
-          Up to {num(summary.max_upload_bytes / 1e6, 0)} MB. Nothing is saved until you check the preview and click Import.
-          Importing the same campaign and day again replaces the earlier figures.
+          Up to {num(summary.max_upload_bytes / 1e6, 0)} MB. Nothing is saved
+          until you check the preview and click Import. Importing the same
+          campaign and day again replaces the earlier figures.
         </p>
         {busy && <p role="status">{busy}</p>}
         {error && (
@@ -401,7 +584,8 @@ function ImportPanel({
 
   const p = preview;
   const missingFill =
-    (p.needs.includes("client") && !clientName.trim()) || (p.needs.includes("platform") && !platform);
+    (p.needs.includes("client") && !clientName.trim()) ||
+    (p.needs.includes("platform") && !platform);
   const canImport = !p.blocking && p.daily_rows > 0 && !missingFill && !busy;
 
   return (
@@ -413,19 +597,33 @@ function ImportPanel({
         </p>
       )}
       <p className="aos-data-stats">
-        <span><strong>{num(p.rows_ok, 0)}</strong> {word(p.rows_ok, "row")} ready</span>
-        {p.rows_rejected > 0 && <span className="aos-warn-text"><strong>{num(p.rows_rejected, 0)}</strong> with errors (skipped)</span>}
-        {p.rows_skipped > 0 && <span className="aos-muted">{count(p.rows_skipped, "total or blank row")} ignored</span>}
+        <span>
+          <strong>{num(p.rows_ok, 0)}</strong> {word(p.rows_ok, "row")} ready
+        </span>
+        {p.rows_rejected > 0 && (
+          <span className="aos-warn-text">
+            <strong>{num(p.rows_rejected, 0)}</strong> with errors (skipped)
+          </span>
+        )}
+        {p.rows_skipped > 0 && (
+          <span className="aos-muted">
+            {count(p.rows_skipped, "total or blank row")} ignored
+          </span>
+        )}
         {p.date_from && (
           <span>
             {day(p.date_from)} – {day(p.date_to)}
           </span>
         )}
-        <span>Spend <strong>{num(p.totals.spend)}</strong></span>
+        <span>
+          Spend <strong>{num(p.totals.spend)}</strong>
+        </span>
       </p>
 
       <h4>Columns</h4>
-      <p className="aos-field__hint">We matched the file's columns automatically. Change any that are wrong.</p>
+      <p className="aos-field__hint">
+        We matched the file's columns automatically. Change any that are wrong.
+      </p>
       <div className="aos-table-wrap">
         <table className="aos-table aos-data-mapping">
           <thead>
@@ -436,10 +634,17 @@ function ImportPanel({
           </thead>
           <tbody>
             {(Object.keys(FIELD_LABELS) as DataField[]).map((f) => (
-              <tr key={f} className={p.missing_required.includes(f) ? "is-missing" : undefined}>
+              <tr
+                key={f}
+                className={
+                  p.missing_required.includes(f) ? "is-missing" : undefined
+                }
+              >
                 <th scope="row">
                   {FIELD_LABELS[f]}
-                  {REQUIRED.includes(f) && <span className="aos-muted"> (required)</span>}
+                  {REQUIRED.includes(f) && (
+                    <span className="aos-muted"> (required)</span>
+                  )}
                 </th>
                 <td>
                   <select
@@ -465,9 +670,11 @@ function ImportPanel({
         <section className="aos-data-levels" aria-label="Levels and breakdowns">
           <h4>Level: {p.level}</h4>
           <p className="aos-field__hint">
-            This file splits each campaign's day by {p.breakdowns!.map((b) => b.label.toLowerCase()).join(", ")}. Its{" "}
-            {count(p.detail_rows ?? 0, "row")} are kept at that level, so you can report by any of them. Campaign totals
-            are added up from them, except on days that already have figures imported at campaign level.
+            This file splits each campaign's day by{" "}
+            {p.breakdowns!.map((b) => b.label.toLowerCase()).join(", ")}. Its{" "}
+            {count(p.detail_rows ?? 0, "row")} are kept at that level, so you
+            can report by any of them. Campaign totals are added up from them,
+            except on days that already have figures imported at campaign level.
           </p>
           <div className="aos-table-wrap">
             <table className="aos-table">
@@ -486,12 +693,24 @@ function ImportPanel({
                   <tr key={b.column}>
                     <th scope="row">
                       {b.column}
-                      {b.auto && <span className="aos-tag" title="Its value changes within a campaign's day">Worked out</span>}
+                      {b.auto && (
+                        <span
+                          className="aos-tag"
+                          title="Its value changes within a campaign's day"
+                        >
+                          Worked out
+                        </span>
+                      )}
                     </th>
                     <td>{b.label}</td>
                     <td>
                       {num(b.values, 0)}
-                      {b.sample.length > 0 && <span className="aos-muted aos-small"> · {b.sample.join(", ")}</span>}
+                      {b.sample.length > 0 && (
+                        <span className="aos-muted aos-small">
+                          {" "}
+                          · {b.sample.join(", ")}
+                        </span>
+                      )}
                     </td>
                     <td>
                       <button
@@ -512,14 +731,28 @@ function ImportPanel({
         </section>
       )}
       {(p.extra_fields?.length ?? 0) > 0 && (
-        <details className="aos-data-extra" open={(p.extra_fields?.length ?? 0) <= 12}>
+        <details
+          className="aos-data-extra"
+          open={(p.extra_fields?.length ?? 0) <= 12}
+        >
           <summary>
             Also keeping {count(p.extra_fields!.length, "other column")}
-            {p.extra_fields!.some((f) => f.new) && <> ({count(p.extra_fields!.filter((f) => f.new).length, "new field")})</>}
+            {p.extra_fields!.some((f) => f.new) && (
+              <>
+                {" "}
+                (
+                {count(
+                  p.extra_fields!.filter((f) => f.new).length,
+                  "new field",
+                )}
+                )
+              </>
+            )}
           </summary>
           <p className="aos-field__hint">
-            Every column is kept so you and the assistant can use it later. Check how each one adds up; you can change it
-            in the Fields tab after importing.
+            Every column is kept so you and the assistant can use it later.
+            Check how each one adds up; you can change it in the Fields tab
+            after importing.
           </p>
           <div className="aos-table-wrap">
             <table className="aos-table">
@@ -539,7 +772,9 @@ function ImportPanel({
                   <tr key={f.column}>
                     <th scope="row">
                       {f.column}
-                      {f.label !== f.column && <span className="aos-muted"> → {f.label}</span>}
+                      {f.label !== f.column && (
+                        <span className="aos-muted"> → {f.label}</span>
+                      )}
                       {f.new && <span className="aos-tag">New</span>}
                     </th>
                     <td>{UNIT_LABELS[f.unit]}</td>
@@ -581,7 +816,12 @@ function ImportPanel({
             <span key={c}>
               {i > 0 && ", "}
               {c}{" "}
-              <button type="button" className="aos-btn aos-btn--link" disabled={!!busy} onClick={() => void keepColumn(c, true)}>
+              <button
+                type="button"
+                className="aos-btn aos-btn--link"
+                disabled={!!busy}
+                onClick={() => void keepColumn(c, true)}
+              >
                 Keep
               </button>
             </span>
@@ -589,41 +829,49 @@ function ImportPanel({
         </p>
       )}
 
-      {(p.needs.includes("client") || p.needs.includes("platform")) && !p.blocking && (
-        <fieldset className="aos-form aos-data-fill">
-          <legend>The file doesn't say…</legend>
-          {p.needs.includes("client") && (
-            <label className="aos-field">
-              <span className="aos-field__label">Which client these campaigns belong to</span>
-              <input
-                list="aos-data-clients"
-                value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
-                placeholder="Choose or type a new client"
-                maxLength={200}
-              />
-              <datalist id="aos-data-clients">
-                {clients.map((c) => (
-                  <option key={c.client_id} value={c.name} />
-                ))}
-              </datalist>
-            </label>
-          )}
-          {p.needs.includes("platform") && (
-            <label className="aos-field">
-              <span className="aos-field__label">Which platform they ran on</span>
-              <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
-                <option value="">Choose…</option>
-                {summary.platforms.map((pl) => (
-                  <option key={pl.id} value={pl.id}>
-                    {pl.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </fieldset>
-      )}
+      {(p.needs.includes("client") || p.needs.includes("platform")) &&
+        !p.blocking && (
+          <fieldset className="aos-form aos-data-fill">
+            <legend>The file doesn't say…</legend>
+            {p.needs.includes("client") && (
+              <label className="aos-field">
+                <span className="aos-field__label">
+                  Which client these campaigns belong to
+                </span>
+                <input
+                  list="aos-data-clients"
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  placeholder="Choose or type a new client"
+                  maxLength={200}
+                />
+                <datalist id="aos-data-clients">
+                  {clients.map((c) => (
+                    <option key={c.client_id} value={c.name} />
+                  ))}
+                </datalist>
+              </label>
+            )}
+            {p.needs.includes("platform") && (
+              <label className="aos-field">
+                <span className="aos-field__label">
+                  Which platform they ran on
+                </span>
+                <select
+                  value={platform}
+                  onChange={(e) => setPlatform(e.target.value)}
+                >
+                  <option value="">Choose…</option>
+                  {summary.platforms.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </fieldset>
+        )}
 
       {p.warnings.length > 0 && (
         <ul className="aos-action__warnings">
@@ -637,9 +885,15 @@ function ImportPanel({
         <>
           <h4>
             Rows with errors ({num(p.errors_total, 0)}
-            {p.errors_total > p.errors.length ? `, first ${p.errors.length} shown` : ""})
+            {p.errors_total > p.errors.length
+              ? `, first ${p.errors.length} shown`
+              : ""}
+            )
           </h4>
-          <p className="aos-field__hint">These rows are skipped. Fix them in the file and import it again to add them.</p>
+          <p className="aos-field__hint">
+            These rows are skipped. Fix them in the file and import it again to
+            add them.
+          </p>
           <div className="aos-table-wrap">
             <table className="aos-table">
               <thead>
@@ -683,10 +937,13 @@ function ImportPanel({
                 {p.campaigns.slice(0, 50).map((c) => (
                   <tr key={`${c.client}|${c.campaign}`}>
                     <td>
-                      {c.campaign} {c.new && <span className="aos-badge-new">New</span>}
+                      {c.campaign}{" "}
+                      {c.new && <span className="aos-badge-new">New</span>}
                     </td>
                     <td>{c.client ?? (clientName.trim() || "–")}</td>
-                    <td>{platformLabel(summary, c.platform ?? (platform || null))}</td>
+                    <td>
+                      {platformLabel(summary, c.platform ?? (platform || null))}
+                    </td>
                     <td>{c.days}</td>
                     <td>{num(c.spend)}</td>
                   </tr>
@@ -738,13 +995,25 @@ function ImportPanel({
         </p>
       )}
       <div className="aos-row aos-data-actions">
-        <button type="button" className="aos-btn aos-btn--primary" disabled={!canImport} onClick={() => void commit()}>
+        <button
+          type="button"
+          className="aos-btn aos-btn--primary"
+          disabled={!canImport}
+          onClick={() => void commit()}
+        >
           Import {num(p.daily_rows, 0)} {p.daily_rows === 1 ? "row" : "rows"}
         </button>
-        <button type="button" className="aos-btn" disabled={!!busy} onClick={() => void cancel()}>
+        <button
+          type="button"
+          className="aos-btn"
+          disabled={!!busy}
+          onClick={() => void cancel()}
+        >
           Cancel
         </button>
-        {missingFill && !p.blocking && <span className="aos-muted">Fill in the questions above first.</span>}
+        {missingFill && !p.blocking && (
+          <span className="aos-muted">Fill in the questions above first.</span>
+        )}
       </div>
     </section>
   );
@@ -792,7 +1061,10 @@ function CampaignsPanel({
   const [campaigns, setCampaigns] = useState<DataCampaign[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [newClient, setNewClient] = useState("");
-  const [editing, setEditing] = useState<{ id: string | null; draft: CampaignDraft } | null>(null);
+  const [editing, setEditing] = useState<{
+    id: string | null;
+    draft: CampaignDraft;
+  } | null>(null);
   const [resultsFor, setResultsFor] = useState<DataCampaign | null>(null);
   const [filter, setFilter] = useState("");
 
@@ -802,11 +1074,18 @@ function CampaignsPanel({
         setClients(cl);
         setCampaigns(ca);
       })
-      .catch((e) => setError(errorText(e, "Couldn't load clients and campaigns.")));
+      .catch((e) =>
+        setError(errorText(e, "Couldn't load clients and campaigns.")),
+      );
   }, [client, version]);
 
-  const clientName = useMemo(() => Object.fromEntries(clients.map((c) => [c.client_id, c.name])), [clients]);
-  const shown = filter ? campaigns.filter((c) => c.client_id === filter) : campaigns;
+  const clientName = useMemo(
+    () => Object.fromEntries(clients.map((c) => [c.client_id, c.name])),
+    [clients],
+  );
+  const shown = filter
+    ? campaigns.filter((c) => c.client_id === filter)
+    : campaigns;
   const edit = summary.can_edit;
 
   const act = async (fn: () => Promise<unknown>, fallback: string) => {
@@ -823,7 +1102,13 @@ function CampaignsPanel({
 
   const addClient = async (e: FormEvent) => {
     e.preventDefault();
-    if (await act(() => client.createDataClient(newClient.trim()), "Couldn't add the client.")) setNewClient("");
+    if (
+      await act(
+        () => client.createDataClient(newClient.trim()),
+        "Couldn't add the client.",
+      )
+    )
+      setNewClient("");
   };
 
   const saveCampaign = async (e: FormEvent) => {
@@ -840,14 +1125,19 @@ function CampaignsPanel({
       flight_end: d.flight_end || null,
     };
     const ok = await act(
-      () => (editing.id ? client.updateDataCampaign(editing.id, body) : client.createDataCampaign(body)),
+      () =>
+        editing.id
+          ? client.updateDataCampaign(editing.id, body)
+          : client.createDataCampaign(body),
       "Couldn't save the campaign.",
     );
     if (ok) setEditing(null);
   };
 
   const setDraft = (k: keyof CampaignDraft, v: string) =>
-    setEditing((cur) => (cur ? { ...cur, draft: { ...cur.draft, [k]: v } } : cur));
+    setEditing((cur) =>
+      cur ? { ...cur, draft: { ...cur.draft, [k]: v } } : cur,
+    );
 
   return (
     <>
@@ -865,16 +1155,26 @@ function CampaignsPanel({
             {clients.map((c) => (
               <li key={c.client_id}>
                 <span>
-                  {c.name} <span className="aos-muted">· {count(c.campaigns ?? 0, "campaign")}</span>
+                  {c.name}{" "}
+                  <span className="aos-muted">
+                    · {count(c.campaigns ?? 0, "campaign")}
+                  </span>
                 </span>
                 {edit && (
                   <button
                     type="button"
                     className="aos-btn aos-btn--link"
                     onClick={() => {
-                      const name = window.prompt("New name for this client", c.name);
+                      const name = window.prompt(
+                        "New name for this client",
+                        c.name,
+                      );
                       if (name && name.trim() && name !== c.name)
-                        void act(() => client.renameDataClient(c.client_id, name.trim()), "Couldn't rename the client.");
+                        void act(
+                          () =>
+                            client.renameDataClient(c.client_id, name.trim()),
+                          "Couldn't rename the client.",
+                        );
                     }}
                   >
                     Rename
@@ -885,8 +1185,15 @@ function CampaignsPanel({
                     type="button"
                     className="aos-btn aos-btn--link aos-danger-text"
                     onClick={() => {
-                      if (window.confirm(`Delete ${c.name} with its ${c.campaigns ?? 0} campaigns and all their results?`))
-                        void act(() => client.deleteDataClient(c.client_id), "Couldn't delete the client.");
+                      if (
+                        window.confirm(
+                          `Delete ${c.name} with its ${c.campaigns ?? 0} campaigns and all their results?`,
+                        )
+                      )
+                        void act(
+                          () => client.deleteDataClient(c.client_id),
+                          "Couldn't delete the client.",
+                        );
                     }}
                   >
                     Delete
@@ -897,10 +1204,18 @@ function CampaignsPanel({
           </ul>
         )}
         {edit && (
-          <form className="aos-form aos-form--inline" onSubmit={(e) => void addClient(e)}>
+          <form
+            className="aos-form aos-form--inline"
+            onSubmit={(e) => void addClient(e)}
+          >
             <label className="aos-field">
               <span className="aos-field__label">New client</span>
-              <input value={newClient} onChange={(e) => setNewClient(e.target.value)} maxLength={200} required />
+              <input
+                value={newClient}
+                onChange={(e) => setNewClient(e.target.value)}
+                maxLength={200}
+                required
+              />
             </label>
             <button className="aos-btn">Add client</button>
           </form>
@@ -913,7 +1228,10 @@ function CampaignsPanel({
           {clients.length > 1 && (
             <label className="aos-inline-field">
               Client{" "}
-              <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <select
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              >
                 <option value="">All</option>
                 {clients.map((c) => (
                   <option key={c.client_id} value={c.client_id}>
@@ -924,19 +1242,36 @@ function CampaignsPanel({
             </label>
           )}
           {edit && clients.length > 0 && !editing && (
-            <button type="button" className="aos-btn" onClick={() => setEditing({ id: null, draft: draftOf(undefined, filter || clients[0].client_id) })}>
+            <button
+              type="button"
+              className="aos-btn"
+              onClick={() =>
+                setEditing({
+                  id: null,
+                  draft: draftOf(undefined, filter || clients[0].client_id),
+                })
+              }
+            >
               Add campaign
             </button>
           )}
         </div>
 
         {editing && (
-          <form className="aos-form aos-data-campaign-form" onSubmit={(e) => void saveCampaign(e)} aria-label={editing.id ? "Edit campaign" : "Add campaign"}>
+          <form
+            className="aos-form aos-data-campaign-form"
+            onSubmit={(e) => void saveCampaign(e)}
+            aria-label={editing.id ? "Edit campaign" : "Add campaign"}
+          >
             <fieldset>
               <legend>{editing.id ? "Edit campaign" : "Add campaign"}</legend>
               <label className="aos-field">
                 <span className="aos-field__label">Client</span>
-                <select value={editing.draft.client_id} onChange={(e) => setDraft("client_id", e.target.value)} required>
+                <select
+                  value={editing.draft.client_id}
+                  onChange={(e) => setDraft("client_id", e.target.value)}
+                  required
+                >
                   {clients.map((c) => (
                     <option key={c.client_id} value={c.client_id}>
                       {c.name}
@@ -946,11 +1281,20 @@ function CampaignsPanel({
               </label>
               <label className="aos-field">
                 <span className="aos-field__label">Name</span>
-                <input value={editing.draft.name} onChange={(e) => setDraft("name", e.target.value)} maxLength={200} required />
+                <input
+                  value={editing.draft.name}
+                  onChange={(e) => setDraft("name", e.target.value)}
+                  maxLength={200}
+                  required
+                />
               </label>
               <label className="aos-field">
                 <span className="aos-field__label">Platform</span>
-                <select value={editing.draft.platform} onChange={(e) => setDraft("platform", e.target.value)} required>
+                <select
+                  value={editing.draft.platform}
+                  onChange={(e) => setDraft("platform", e.target.value)}
+                  required
+                >
                   <option value="">Choose…</option>
                   {summary.platforms.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -961,7 +1305,10 @@ function CampaignsPanel({
               </label>
               <label className="aos-field">
                 <span className="aos-field__label">Status</span>
-                <select value={editing.draft.status} onChange={(e) => setDraft("status", e.target.value)}>
+                <select
+                  value={editing.draft.status}
+                  onChange={(e) => setDraft("status", e.target.value)}
+                >
                   {Object.entries(STATUS_LABEL).map(([k, v]) => (
                     <option key={k} value={k}>
                       {v}
@@ -971,22 +1318,44 @@ function CampaignsPanel({
               </label>
               <label className="aos-field">
                 <span className="aos-field__label">Budget</span>
-                <input type="number" min={0} step="any" inputMode="decimal" value={editing.draft.budget} onChange={(e) => setDraft("budget", e.target.value)} />
-                <span className="aos-field__hint">Total for the flight. Needed for budget pacing questions.</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  inputMode="decimal"
+                  value={editing.draft.budget}
+                  onChange={(e) => setDraft("budget", e.target.value)}
+                />
+                <span className="aos-field__hint">
+                  Total for the flight. Needed for budget pacing questions.
+                </span>
               </label>
               <div className="aos-row">
                 <label className="aos-field">
                   <span className="aos-field__label">Flight start</span>
-                  <input type="date" value={editing.draft.flight_start} onChange={(e) => setDraft("flight_start", e.target.value)} />
+                  <input
+                    type="date"
+                    value={editing.draft.flight_start}
+                    onChange={(e) => setDraft("flight_start", e.target.value)}
+                  />
                 </label>
                 <label className="aos-field">
                   <span className="aos-field__label">Flight end</span>
-                  <input type="date" value={editing.draft.flight_end} min={editing.draft.flight_start || undefined} onChange={(e) => setDraft("flight_end", e.target.value)} />
+                  <input
+                    type="date"
+                    value={editing.draft.flight_end}
+                    min={editing.draft.flight_start || undefined}
+                    onChange={(e) => setDraft("flight_end", e.target.value)}
+                  />
                 </label>
               </div>
               <div className="aos-row">
                 <button className="aos-btn aos-btn--primary">Save</button>
-                <button type="button" className="aos-btn" onClick={() => setEditing(null)}>
+                <button
+                  type="button"
+                  className="aos-btn"
+                  onClick={() => setEditing(null)}
+                >
                   Cancel
                 </button>
               </div>
@@ -1020,22 +1389,47 @@ function CampaignsPanel({
                     <td>{platformLabel(summary, c.platform)}</td>
                     <td>{STATUS_LABEL[c.status]}</td>
                     <td>{num(c.budget)}</td>
-                    <td>{c.flight_start ? `${day(c.flight_start)} – ${day(c.flight_end)}` : "–"}</td>
+                    <td>
+                      {c.flight_start
+                        ? `${day(c.flight_start)} – ${day(c.flight_end)}`
+                        : "–"}
+                    </td>
                     <td className="aos-nowrap">
-                      <button type="button" className="aos-btn aos-btn--link" onClick={() => setResultsFor(c)}>
+                      <button
+                        type="button"
+                        className="aos-btn aos-btn--link"
+                        onClick={() => setResultsFor(c)}
+                      >
                         Results
                       </button>
                       {edit && (
                         <>
-                          <button type="button" className="aos-btn aos-btn--link" onClick={() => setEditing({ id: c.campaign_id, draft: draftOf(c) })}>
+                          <button
+                            type="button"
+                            className="aos-btn aos-btn--link"
+                            onClick={() =>
+                              setEditing({
+                                id: c.campaign_id,
+                                draft: draftOf(c),
+                              })
+                            }
+                          >
                             Edit
                           </button>
                           <button
                             type="button"
                             className="aos-btn aos-btn--link aos-danger-text"
                             onClick={() => {
-                              if (window.confirm(`Delete ${c.name} and all its daily results?`))
-                                void act(() => client.deleteDataCampaign(c.campaign_id), "Couldn't delete the campaign.");
+                              if (
+                                window.confirm(
+                                  `Delete ${c.name} and all its daily results?`,
+                                )
+                              )
+                                void act(
+                                  () =>
+                                    client.deleteDataCampaign(c.campaign_id),
+                                  "Couldn't delete the campaign.",
+                                );
                             }}
                           >
                             Delete
@@ -1119,7 +1513,10 @@ function DailyResults({
   };
 
   return (
-    <section aria-label={`Daily results for ${campaign.name}`} className="aos-data-daily">
+    <section
+      aria-label={`Daily results for ${campaign.name}`}
+      className="aos-data-daily"
+    >
       <div className="aos-row aos-row--between">
         <h3>Daily results: {campaign.name}</h3>
         <button type="button" className="aos-btn" onClick={onClose}>
@@ -1132,11 +1529,19 @@ function DailyResults({
         </p>
       )}
       {canEdit && (
-        <form className="aos-form aos-form--inline" onSubmit={(e) => void save(e)}>
+        <form
+          className="aos-form aos-form--inline"
+          onSubmit={(e) => void save(e)}
+        >
           <h4>Add or correct a day</h4>
           <label className="aos-field">
             <span className="aos-field__label">Date</span>
-            <input type="date" value={form.day} onChange={(e) => setForm({ ...form, day: e.target.value })} required />
+            <input
+              type="date"
+              value={form.day}
+              onChange={(e) => setForm({ ...form, day: e.target.value })}
+              required
+            />
           </label>
           {METRICS.map((m) => (
             <label key={m} className="aos-field aos-field--narrow">
@@ -1152,7 +1557,9 @@ function DailyResults({
             </label>
           ))}
           <button className="aos-btn aos-btn--primary">Save day</button>
-          <span className="aos-field__hint">Saving a date that already has results replaces them.</span>
+          <span className="aos-field__hint">
+            Saving a date that already has results replaces them.
+          </span>
         </form>
       )}
       {days === null ? (
@@ -1207,14 +1614,22 @@ function DailyResults({
                         type="button"
                         className="aos-btn aos-btn--link aos-danger-text"
                         onClick={() => {
-                          if (window.confirm(`Delete the results for ${day(d.day)}?`))
+                          if (
+                            window.confirm(
+                              `Delete the results for ${day(d.day)}?`,
+                            )
+                          )
                             void client
                               .deleteDailyResult(campaign.campaign_id, d.day)
                               .then(() => {
                                 load();
                                 onChange();
                               })
-                              .catch((e) => setError(errorText(e, "Couldn't delete that day.")));
+                              .catch((e) =>
+                                setError(
+                                  errorText(e, "Couldn't delete that day."),
+                                ),
+                              );
                         }}
                       >
                         Delete
@@ -1233,14 +1648,22 @@ function DailyResults({
 
 // --------------------------------------------------------------------------- history
 
-function HistoryPanel({ client, version }: { client: ChatApiClient; version: number }) {
+function HistoryPanel({
+  client,
+  version,
+}: {
+  client: ChatApiClient;
+  version: number;
+}) {
   const [items, setItems] = useState<ImportHistoryItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     client
       .listImports()
       .then(setItems)
-      .catch((e) => setError(errorText(e, "Couldn't load the import history.")));
+      .catch((e) =>
+        setError(errorText(e, "Couldn't load the import history.")),
+      );
   }, [client, version]);
 
   if (error)
@@ -1268,8 +1691,12 @@ function HistoryPanel({ client, version }: { client: ChatApiClient; version: num
             <tr key={i.import_id}>
               <td>{i.filename}</td>
               <td>{i.by ?? "–"}</td>
-              <td>{new Date(i.committed_at ?? i.created_at).toLocaleString()}</td>
-              <td>{i.date_from ? `${day(i.date_from)} – ${day(i.date_to)}` : "–"}</td>
+              <td>
+                {new Date(i.committed_at ?? i.created_at).toLocaleString()}
+              </td>
+              <td>
+                {i.date_from ? `${day(i.date_from)} – ${day(i.date_to)}` : "–"}
+              </td>
               <td>
                 {i.status === "imported" && i.imported
                   ? `${count(i.imported.daily_rows, "row")} saved${i.imported.rows_rejected ? `, ${i.imported.rows_rejected} skipped` : ""}`
@@ -1296,7 +1723,8 @@ function FieldsPanel({
   version: number;
   platforms: { id: string; label: string }[];
 }) {
-  const platformName = (id: string) => platforms.find((p) => p.id === id)?.label ?? id;
+  const platformName = (id: string) =>
+    platforms.find((p) => p.id === id)?.label ?? id;
   const [data, setData] = useState<{
     core: CoreField[];
     fields: CatalogueField[];
@@ -1314,20 +1742,29 @@ function FieldsPanel({
       .catch((e) => setError(errorText(e, "Couldn't load the fields.")));
   }, [client, version]);
 
-  if (!data) return error ? <p className="aos-error">{error}</p> : <p>Loading…</p>;
+  if (!data)
+    return error ? <p className="aos-error">{error}</p> : <p>Loading…</p>;
   const q = query.trim().toLowerCase();
   const dims = data.fields.filter((f) => f.is_dimension);
   const figures = data.fields.filter((f) => !f.is_dimension);
   const levels = new Map((data.breakdowns ?? []).map((b) => [b.key, b]));
   const shown = figures.filter(
-    (f) => !q || [f.label, f.key, ...f.aliases, ...f.platforms].some((t) => t.toLowerCase().includes(q)),
+    (f) =>
+      !q ||
+      [f.label, f.key, ...f.aliases, ...f.platforms].some((t) =>
+        t.toLowerCase().includes(q),
+      ),
   );
 
   const save = async (key: string, changes: FieldChanges) => {
     setError(null);
     try {
       const updated = await client.updateField(key, changes);
-      setData((d) => (d ? { ...d, fields: d.fields.map((f) => (f.key === key ? updated : f)) } : d));
+      setData((d) =>
+        d
+          ? { ...d, fields: d.fields.map((f) => (f.key === key ? updated : f)) }
+          : d,
+      );
       setEditing(null);
     } catch (e) {
       setError(errorText(e, "Couldn't save the field."));
@@ -1338,9 +1775,11 @@ function FieldsPanel({
     <section>
       <h3>Fields</h3>
       <p className="aos-field__hint">
-        The core measures are the same for everyone. Every other column from your imports is kept as a field, which the
-        assistant, charts and dashboards can use. How a field adds up matters: spend adds up across days, impression share
-        is an average weighted by impressions, and reach can't be added up at all.
+        The core measures are the same for everyone. Every other column from
+        your imports is kept as a field, which the assistant, charts and
+        dashboards can use. How a field adds up matters: spend adds up across
+        days, impression share is an average weighted by impressions, and reach
+        can't be added up at all.
       </p>
       {error && (
         <p className="aos-error" role="alert">
@@ -1352,7 +1791,8 @@ function FieldsPanel({
         <ul className="aos-data-core">
           {data.core.map((f) => (
             <li key={f.key}>
-              <strong>{f.label}</strong> <span className="aos-muted">· {f.how}</span>
+              <strong>{f.label}</strong>{" "}
+              <span className="aos-muted">· {f.how}</span>
             </li>
           ))}
         </ul>
@@ -1361,8 +1801,9 @@ function FieldsPanel({
         <section aria-label="Levels and breakdowns">
           <h4>Levels and breakdowns</h4>
           <p className="aos-field__hint">
-            Rows below the campaign that you can report by. Each report is kept at its own level, and a chart reads one
-            level only, so the same spend is never counted twice.
+            Rows below the campaign that you can report by. Each report is kept
+            at its own level, and a chart reads one level only, so the same
+            spend is never counted twice.
           </p>
           <div className="aos-table-wrap">
             <table className="aos-table aos-data-fields">
@@ -1381,8 +1822,13 @@ function FieldsPanel({
                       {d.label}
                       <div className="aos-muted aos-small">{d.key}</div>
                     </th>
-                    <td className="aos-small">{levels.get(d.key)?.top_values.slice(0, 5).join(", ") || "–"}</td>
-                    <td className="aos-small">{levels.get(d.key)?.levels.join("; ") || "–"}</td>
+                    <td className="aos-small">
+                      {levels.get(d.key)?.top_values.slice(0, 5).join(", ") ||
+                        "–"}
+                    </td>
+                    <td className="aos-small">
+                      {levels.get(d.key)?.levels.join("; ") || "–"}
+                    </td>
                     <td className="aos-small">{d.aliases.join(", ")}</td>
                   </tr>
                 ))}
@@ -1392,12 +1838,20 @@ function FieldsPanel({
         </section>
       )}
       {figures.length === 0 ? (
-        <p className="aos-muted">No other columns yet. Import an export with more columns and they'll appear here.</p>
+        <p className="aos-muted">
+          No other columns yet. Import an export with more columns and they'll
+          appear here.
+        </p>
       ) : (
         <>
           <label className="aos-field aos-field--search">
             <span className="aos-field__label">Find a field</span>
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. impression share" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="e.g. impression share"
+            />
           </label>
           <p className="aos-muted">
             {count(shown.length, "field")}
@@ -1424,16 +1878,25 @@ function FieldsPanel({
                   editing === f.key ? (
                     <tr key={f.key}>
                       <td colSpan={data.can_edit ? 6 : 5}>
-                        <FieldForm field={f} onSave={(c) => void save(f.key, c)} onCancel={() => setEditing(null)} />
+                        <FieldForm
+                          field={f}
+                          onSave={(c) => void save(f.key, c)}
+                          onCancel={() => setEditing(null)}
+                        />
                       </td>
                     </tr>
                   ) : (
-                    <tr key={f.key} className={f.hidden ? "is-hidden" : undefined}>
+                    <tr
+                      key={f.key}
+                      className={f.hidden ? "is-hidden" : undefined}
+                    >
                       <th scope="row">
                         {f.label}
                         {f.hidden && <span className="aos-tag">Hidden</span>}
                         <div className="aos-muted aos-small">{f.key}</div>
-                        {f.description && <div className="aos-small">{f.description}</div>}
+                        {f.description && (
+                          <div className="aos-small">{f.description}</div>
+                        )}
                       </th>
                       <td>{UNIT_LABELS[f.unit]}</td>
                       <td>{f.how}</td>
@@ -1441,7 +1904,12 @@ function FieldsPanel({
                       <td className="aos-small">{f.aliases.join(", ")}</td>
                       {data.can_edit && (
                         <td>
-                          <button type="button" className="aos-btn aos-btn--link" aria-label={`Edit ${f.label}`} onClick={() => setEditing(f.key)}>
+                          <button
+                            type="button"
+                            className="aos-btn aos-btn--link"
+                            aria-label={`Edit ${f.label}`}
+                            onClick={() => setEditing(f.key)}
+                          >
                             Edit
                           </button>
                         </td>
@@ -1458,16 +1926,32 @@ function FieldsPanel({
   );
 }
 
-function FieldForm({ field, onSave, onCancel }: { field: CatalogueField; onSave: (c: FieldChanges) => void; onCancel: () => void }) {
+function FieldForm({
+  field,
+  onSave,
+  onCancel,
+}: {
+  field: CatalogueField;
+  onSave: (c: FieldChanges) => void;
+  onCancel: () => void;
+}) {
   const [label, setLabel] = useState(field.label);
   const [unit, setUnit] = useState<FieldUnit>(field.unit);
-  const [aggregation, setAggregation] = useState<FieldAggregation>(field.aggregation);
-  const [weight, setWeight] = useState<FieldWeight>(field.weight ?? "impressions");
+  const [aggregation, setAggregation] = useState<FieldAggregation>(
+    field.aggregation,
+  );
+  const [weight, setWeight] = useState<FieldWeight>(
+    field.weight ?? "impressions",
+  );
   const [description, setDescription] = useState(field.description ?? "");
   const [hidden, setHidden] = useState(field.hidden);
   const isText = field.unit === "text";
-  const units = (Object.keys(UNIT_LABELS) as FieldUnit[]).filter((u) => (u === "text") === isText);
-  const aggs = isText ? (["last", "none"] as FieldAggregation[]) : (Object.keys(AGG_LABELS) as FieldAggregation[]);
+  const units = (Object.keys(UNIT_LABELS) as FieldUnit[]).filter(
+    (u) => (u === "text") === isText,
+  );
+  const aggs = isText
+    ? (["last", "none"] as FieldAggregation[])
+    : (Object.keys(AGG_LABELS) as FieldAggregation[]);
 
   return (
     <form
@@ -1487,11 +1971,20 @@ function FieldForm({ field, onSave, onCancel }: { field: CatalogueField; onSave:
     >
       <label className="aos-field">
         <span className="aos-field__label">Name</span>
-        <input value={label} maxLength={200} required onChange={(e) => setLabel(e.target.value)} />
+        <input
+          value={label}
+          maxLength={200}
+          required
+          onChange={(e) => setLabel(e.target.value)}
+        />
       </label>
       <label className="aos-field">
         <span className="aos-field__label">Type</span>
-        <select value={unit} onChange={(e) => setUnit(e.target.value as FieldUnit)} disabled={isText}>
+        <select
+          value={unit}
+          onChange={(e) => setUnit(e.target.value as FieldUnit)}
+          disabled={isText}
+        >
           {units.map((u) => (
             <option key={u} value={u}>
               {UNIT_LABELS[u]}
@@ -1501,7 +1994,10 @@ function FieldForm({ field, onSave, onCancel }: { field: CatalogueField; onSave:
       </label>
       <label className="aos-field">
         <span className="aos-field__label">Across days and campaigns</span>
-        <select value={aggregation} onChange={(e) => setAggregation(e.target.value as FieldAggregation)}>
+        <select
+          value={aggregation}
+          onChange={(e) => setAggregation(e.target.value as FieldAggregation)}
+        >
           {aggs.map((a) => (
             <option key={a} value={a}>
               {AGG_LABELS[a]}
@@ -1512,7 +2008,10 @@ function FieldForm({ field, onSave, onCancel }: { field: CatalogueField; onSave:
       {aggregation === "weighted_avg" && (
         <label className="aos-field">
           <span className="aos-field__label">Weighted by</span>
-          <select value={weight} onChange={(e) => setWeight(e.target.value as FieldWeight)}>
+          <select
+            value={weight}
+            onChange={(e) => setWeight(e.target.value as FieldWeight)}
+          >
             {(Object.keys(WEIGHT_LABELS) as FieldWeight[]).map((w) => (
               <option key={w} value={w}>
                 {WEIGHT_LABELS[w]}
@@ -1523,10 +2022,18 @@ function FieldForm({ field, onSave, onCancel }: { field: CatalogueField; onSave:
       )}
       <label className="aos-field">
         <span className="aos-field__label">Description (optional)</span>
-        <input value={description} maxLength={1000} onChange={(e) => setDescription(e.target.value)} />
+        <input
+          value={description}
+          maxLength={1000}
+          onChange={(e) => setDescription(e.target.value)}
+        />
       </label>
       <label className="aos-check">
-        <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={hidden}
+          onChange={(e) => setHidden(e.target.checked)}
+        />
         <span>Hide from charts and the assistant</span>
       </label>
       <div className="aos-row">

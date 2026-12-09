@@ -29,6 +29,7 @@ class DevAuthProvider:
             raise HTTPException(401, "missing or invalid dev identity headers") from exc
         roles = tuple(r.strip() for r in request.headers.get("X-Dev-Roles", "member").split(",") if r.strip())
         ws = request.headers.get("X-Dev-Workspace-Id")
+        clients = request.headers.get("X-Dev-Clients")  # comma-separated: a member limited to these clients
         return Principal(
             user_id,
             org_id,
@@ -36,6 +37,7 @@ class DevAuthProvider:
             roles,
             request.headers.get("X-Dev-Credential"),
             uuid.UUID(ws) if ws else None,
+            tuple(c.strip() for c in clients.split(",") if c.strip()) if clients is not None else None,
         )
 
 

@@ -321,3 +321,27 @@
 .aos-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin: 8px 0 16px; border: 1px solid var(--aos-border); border-radius: 8px; background: var(--aos-surface); }
 .aos-secret code, .aos-code { font-size: 15px; padding: 2px 8px; border-radius: 6px; background: var(--aos-bg); border: 1px solid var(--aos-border); user-select: all; }
 .aos-secret .aos-field__hint { flex-basis: 100%; }
+.aos-client-picker { border: 1px solid var(--aos-border); border-radius: 8px; padding: 8px 10px; margin: 0; min-width: 220px; }
+.aos-client-picker legend { font-size: 12px; color: var(--aos-muted); padding: 0 4px; }
+.aos-client-picker__list { display: grid; gap: 2px; margin: 4px 0 4px 22px; max-height: 180px; overflow: auto; }
+
+/* ------------------------------------------------------------------ ad platform connections */
+.aos-platforms { list-style: none; padding: 0; margin: 8px 0 16px; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.aos-platform { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--aos-border); border-radius: 10px; }
+.aos-status { display: inline-block; white-space: nowrap; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--aos-border); }
+.aos-status--ok { color: #1f7a3a; border-color: #9fd3ae; background: #eef8f1; }
+.aos-status--busy { color: #1f5fa8; border-color: #a9c7ec; background: #eef4fc; }
+.aos-status--warn { color: #8a5a00; border-color: #e8cf8f; background: #fdf7e7; }
+.aos-status--bad { color: var(--aos-danger); border-color: #efb3b3; background: #fdf0f0; }
+.aos-status--muted { color: var(--aos-muted); }
+.aos-connections__table td, .aos-connections__table th { vertical-align: top; }
+.aos-connection-setup { margin: 16px 0; padding: 16px; border: 1px solid var(--aos-border); border-radius: 10px; }
+.aos-connection-setup input:not([type="checkbox"]), .aos-connection-setup select { min-width: 200px; }
+.aos-connection-levels { border: 0; padding: 0; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.aos-connection-levels legend { font-weight: 600; margin-bottom: 6px; }
+@media (prefers-color-scheme: dark) {
+  .aos-status--ok { color: #7fd39a; background: transparent; }
+  .aos-status--busy { color: #8ab8f0; background: transparent; }
+  .aos-status--warn { color: #e8c56a; background: transparent; }
+  .aos-status--bad { background: transparent; }
+}

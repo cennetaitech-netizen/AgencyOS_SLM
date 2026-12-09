@@ -283,6 +283,7 @@ class ChatEngine:
             org_timezone=org.timezone,
             org_currency=org.currency,
             user_credential=principal.credential,
+            client_ids=principal.client_ids,
         )
         tool_records: list[dict[str, Any]] = []
         yield event("message.start", message_id=str(turn.message_id), conversation_id=str(conversation_id))

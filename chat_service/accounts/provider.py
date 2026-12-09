@@ -54,6 +54,7 @@ class SessionAuthProvider:
             raise problem(403, "password_change_required", "Choose a new password to continue.")
         org_header = request.headers.get("X-Org-Id")
         roles: tuple[str, ...] = ()
+        m: dict | None = None
         if org_header:
             try:
                 org_id = uuid.UUID(org_header)
@@ -77,6 +78,17 @@ class SessionAuthProvider:
                 raise problem(403, "no_access", "You don't have access to an agency yet.")
             org_id = uuid.UUID(active[0]["org_id"])
             roles = ROLE_GRANTS[active[0]["role"]]
+            m = await self.store.membership(org_id, user.user_id)
+        # An admin can limit a member or planner to some of the agency's clients; admins and staff see them all.
+        clients = None
+        if (
+            m
+            and m["status"] == "active"
+            and m["role"] != "org_admin"
+            and not user.is_staff
+            and m["client_ids"] is not None
+        ):
+            clients = tuple(m["client_ids"])
         if user.is_staff:
             roles = tuple(dict.fromkeys((*roles, *STAFF_ROLES)))
-        return Principal(user.user_id, org_id, user.name, roles or ("member",))
+        return Principal(user.user_id, org_id, user.name, roles or ("member",), client_ids=clients)

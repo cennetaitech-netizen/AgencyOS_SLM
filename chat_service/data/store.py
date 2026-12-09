@@ -8,13 +8,14 @@ Every query is scoped to one org_id.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, cast, delete, func, literal_column, select, tuple_, update
+from sqlalchemy import and_, cast, delete, func, literal_column, select, true, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -48,6 +49,10 @@ MAX_BREAKDOWN_ROWS = 62
 BATCH = 1000
 MAX_FIELDS_PER_ORG = 2000
 NO_DATA_NOTE = "No campaign data has been added for this organisation yet. An admin can import a file in the Data tab."
+LIMITED_NOTE = (
+    "This person can see only some of the agency's clients, and none of those has campaign data here. Other clients "
+    "may exist; if they need one, their agency's admin can give them access on the Team page."
+)
 
 
 class DataError(ValueError):
@@ -83,16 +88,38 @@ def _campaign_json(row: Any) -> dict[str, Any]:
 class DataStore:
     def __init__(self, db: AsyncEngine) -> None:
         self.db = db
+        self.clients: tuple[str, ...] | None = None  # set by for_clients: the only clients this view may read
+
+    def for_clients(self, clients: tuple[str, ...] | None) -> DataStore:
+        """A view of the store limited to some clients (a member their agency limited), or the store itself."""
+        if clients is None:
+            return self
+        view = copy.copy(self)
+        view.clients = tuple(clients)
+        return view
+
+    def _allowed(self, client_col: Any) -> Any:
+        return client_col.in_(self.clients) if self.clients is not None else true()
+
+    def _allowed_campaigns(self, org_id: uuid.UUID) -> Any:
+        return select(data_campaigns.c.campaign_id).where(
+            and_(data_campaigns.c.org_id == org_id, self._allowed(data_campaigns.c.client_id))
+        )
 
     # ------------------------------------------------------------------ overview
 
     async def summary(self, org_id: uuid.UUID) -> dict[str, Any]:
+        daily_scope = true() if self.clients is None else data_daily.c.campaign_id.in_(self._allowed_campaigns(org_id))
         async with self.db.connect() as conn:
             clients = await conn.scalar(
-                select(func.count()).select_from(data_clients).where(data_clients.c.org_id == org_id)
+                select(func.count())
+                .select_from(data_clients)
+                .where(and_(data_clients.c.org_id == org_id, self._allowed(data_clients.c.client_id)))
             )
             camps = await conn.scalar(
-                select(func.count()).select_from(data_campaigns).where(data_campaigns.c.org_id == org_id)
+                select(func.count())
+                .select_from(data_campaigns)
+                .where(and_(data_campaigns.c.org_id == org_id, self._allowed(data_campaigns.c.client_id)))
             )
             d = (
                 await conn.execute(
@@ -102,7 +129,7 @@ class DataStore:
                         func.max(data_daily.c.day),
                         func.max(data_daily.c.updated_at),
                         func.coalesce(func.sum(data_daily.c.spend), 0),
-                    ).where(data_daily.c.org_id == org_id)
+                    ).where(and_(data_daily.c.org_id == org_id, daily_scope))
                 )
             ).one()
         return {
@@ -140,7 +167,7 @@ class DataStore:
                     .scalar_subquery()
                     .label("campaigns"),
                 )
-                .where(data_clients.c.org_id == org_id)
+                .where(and_(data_clients.c.org_id == org_id, self._allowed(data_clients.c.client_id)))
                 .order_by(data_clients.c.name)
             )
             return [{"client_id": r.client_id, "name": r.name, "campaigns": r.campaigns} for r in rows]
@@ -211,7 +238,9 @@ class DataStore:
     async def list_campaigns(
         self, org_id: uuid.UUID, client_id: str | None = None, status: str | None = None
     ) -> list[dict[str, Any]]:
-        q = select(data_campaigns).where(data_campaigns.c.org_id == org_id)
+        q = select(data_campaigns).where(
+            and_(data_campaigns.c.org_id == org_id, self._allowed(data_campaigns.c.client_id))
+        )
         if client_id:
             q = q.where(data_campaigns.c.client_id == client_id)
         if status:
@@ -225,7 +254,11 @@ class DataStore:
             row = (
                 await conn.execute(
                     select(data_campaigns).where(
-                        and_(data_campaigns.c.org_id == org_id, data_campaigns.c.campaign_id == campaign_id)
+                        and_(
+                            data_campaigns.c.org_id == org_id,
+                            data_campaigns.c.campaign_id == campaign_id,
+                            self._allowed(data_campaigns.c.client_id),
+                        )
                     )
                 )
             ).first()
@@ -427,6 +460,8 @@ class DataStore:
         return row
 
     async def get_import(self, org_id: uuid.UUID, import_id: uuid.UUID) -> dict[str, Any]:
+        if self.clients is not None:  # a file can hold any client's figures
+            raise NotFound("import not found")
         async with self.db.connect() as conn:
             row = await self._load_import(conn, org_id, import_id)
         return {"import_id": str(row.id), "filename": row.filename, "status": row.status, **(row.summary or {})}
@@ -514,154 +549,184 @@ class DataStore:
             if not result.rows:
                 raise DataError("There are no valid rows to import.")
 
-            clients = {
-                norm(r.name): r.client_id
-                for r in await conn.execute(
-                    select(data_clients.c.client_id, data_clients.c.name).where(data_clients.c.org_id == org_id)
-                )
-            }
-            camps = {
-                (r.client_id, norm(r.name)): r.campaign_id
-                for r in await conn.execute(
-                    select(data_campaigns.c.client_id, data_campaigns.c.name, data_campaigns.c.campaign_id).where(
-                        data_campaigns.c.org_id == org_id
-                    )
-                )
-            }
-            known_ids = set(camps.values())
-            new_clients = new_campaigns = 0
-            daily_values = []
-            field_platforms: dict[str, set[str]] = {}
-            camp_of: dict[tuple, str] = {}  # (client, campaign ID, campaign name) in the file → stored campaign
-            for r in result.rows:
-                cname = (r.client_name or client_name or "").strip()
-                cid = clients.get(norm(cname))
-                if cid is None:
-                    cid = slug_id("cl", cname)
-                    await conn.execute(
-                        pg_insert(data_clients)
-                        .values(org_id=org_id, client_id=cid, name=cname)
-                        .on_conflict_do_nothing()
-                    )
-                    clients[norm(cname)] = cid
-                    new_clients += 1
-                key = (cid, norm(r.campaign_name))
-                camp_id = (r.campaign_id[:64] if r.campaign_id else None) or camps.get(key)
-                if camp_id is None:
-                    camp_id = slug_id("cmp", cname, r.campaign_name)
-                if camp_id not in known_ids:
-                    await conn.execute(
-                        pg_insert(data_campaigns)
-                        .values(
-                            org_id=org_id,
-                            campaign_id=camp_id,
-                            client_id=cid,
-                            name=r.campaign_name[:200],
-                            platform=r.platform or platform or "other",
-                            status="active",
-                        )
-                        .on_conflict_do_nothing()
-                    )
-                    known_ids.add(camp_id)
-                    camps[key] = camp_id
-                    new_campaigns += 1
-                camp_of[(r.client_name, r.campaign_id, r.campaign_name)] = camp_id
-                for k in r.extra:
-                    field_platforms.setdefault(k, set()).add(r.platform or platform or "other")
-                daily_values.append(
-                    {
-                        "org_id": org_id,
-                        "campaign_id": camp_id,
-                        "day": r.day,
-                        "impressions": r.impressions,
-                        "clicks": r.clicks,
-                        "spend": r.spend,
-                        "conversions": r.conversions,
-                        "revenue": r.revenue,
-                        "extra": r.extra or None,
-                        "import_id": import_id,
-                        # a file with breakdowns gives campaign totals only where none were imported for that day
-                        "source": "rollup" if result.dims else "campaign",
-                    }
-                )
-            # Two file rows can resolve to the same campaign and day (e.g. ID column and name both given):
-            # keep the figures added together rather than letting the second overwrite the first.
-            merged: dict[tuple[str, date], dict[str, Any]] = {}
-            for v in daily_values:
-                k = (v["campaign_id"], v["day"])
-                if k in merged:
-                    for m in ("impressions", "clicks", "spend", "conversions", "revenue"):
-                        merged[k][m] += v[m]
-                    if v["extra"]:
-                        merged[k]["extra"] = {**(merged[k]["extra"] or {}), **v["extra"]}
-                else:
-                    merged[k] = v
-            values = list(merged.values())
-            new_fields = await self._save_fields(conn, org_id, result, field_platforms)
-            new_fields += await self._save_dimensions(conn, org_id, result, platform)
-            detail_rows, kept_campaign_days = 0, 0
-            if result.dims:
-                detail_rows = await self._save_detail(conn, org_id, import_id, result, camp_of)
-                kept_campaign_days = await conn.scalar(
-                    select(func.count())
-                    .select_from(data_daily)
-                    .where(
-                        and_(
-                            data_daily.c.org_id == org_id,
-                            data_daily.c.source == "campaign",
-                            tuple_(data_daily.c.campaign_id, data_daily.c.day).in_(
-                                [(v["campaign_id"], v["day"]) for v in values]
-                            ),
-                        )
-                    )
-                )
-            # Core figures are replaced; extra fields are merged, so a second report for the same days (say,
-            # impression share) adds its columns to the first instead of wiping them.
-            empty = cast(literal_column("'{}'"), JSONB)
-            for i in range(0, len(values), BATCH):
-                stmt = pg_insert(data_daily).values(values[i : i + BATCH])
-                await conn.execute(
-                    stmt.on_conflict_do_update(
-                        index_elements=["org_id", "campaign_id", "day"],
-                        set_={
-                            "impressions": stmt.excluded.impressions,
-                            "clicks": stmt.excluded.clicks,
-                            "spend": stmt.excluded.spend,
-                            "conversions": stmt.excluded.conversions,
-                            "revenue": stmt.excluded.revenue,
-                            "extra": func.coalesce(data_daily.c.extra, empty).op("||")(
-                                func.coalesce(stmt.excluded.extra, empty)
-                            ),
-                            "import_id": stmt.excluded.import_id,
-                            "source": stmt.excluded.source,
-                            "updated_at": func.now(),
-                        },
-                        # campaign totals from finer rows never replace figures imported at campaign level
-                        where=(data_daily.c.source == "rollup") if result.dims else None,
-                    )
-                )
-            outcome = {
-                **(row.summary or {}),
-                "imported": {
-                    "daily_rows": len(values),
-                    "new_clients": new_clients,
-                    "new_campaigns": new_campaigns,
-                    "rows_rejected": result.rows_rejected,
-                    "extra_fields": len([k for k in result.filled if result.filled[k]]),
-                    "new_fields": new_fields,
-                    "level": grain_label(result.grain),
-                    "detail_rows": detail_rows,
-                    "campaign_days_kept": kept_campaign_days,
-                    "client_name": client_name if "client" in result.missing else None,
-                    "platform": platform if "platform" in result.missing else None,
-                },
-            }
+            imported = await self._write_rows(conn, org_id, result, client_name, platform, import_id)
+            outcome = {**(row.summary or {}), "imported": imported}
             await conn.execute(
                 update(data_imports)
                 .where(data_imports.c.id == import_id)
                 .values(status="imported", committed_at=func.now(), raw=None, summary=outcome)
             )
         return {"import_id": str(import_id), "filename": row.filename, "status": "imported", **outcome}
+
+    async def _write_rows(
+        self,
+        conn,
+        org_id: uuid.UUID,
+        result: CheckResult,
+        client_name: str | None,
+        platform: str | None,
+        import_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        """Save checked rows: clients and campaigns created as needed, the field list updated, campaign-day figures
+        upserted (core replaced, extra fields merged) and finer rows stored at their level. Used by file imports and
+        by the platform connectors, so both follow the same rules."""
+        clients = {
+            norm(r.name): r.client_id
+            for r in await conn.execute(
+                select(data_clients.c.client_id, data_clients.c.name).where(data_clients.c.org_id == org_id)
+            )
+        }
+        camps = {
+            (r.client_id, norm(r.name)): r.campaign_id
+            for r in await conn.execute(
+                select(data_campaigns.c.client_id, data_campaigns.c.name, data_campaigns.c.campaign_id).where(
+                    data_campaigns.c.org_id == org_id
+                )
+            )
+        }
+        known_ids = set(camps.values())
+        new_clients = new_campaigns = 0
+        daily_values = []
+        field_platforms: dict[str, set[str]] = {}
+        camp_of: dict[tuple, str] = {}  # (client, campaign ID, campaign name) in the file → stored campaign
+        for r in result.rows:
+            cname = (r.client_name or client_name or "").strip()
+            cid = clients.get(norm(cname))
+            if cid is None:
+                cid = slug_id("cl", cname)
+                await conn.execute(
+                    pg_insert(data_clients).values(org_id=org_id, client_id=cid, name=cname).on_conflict_do_nothing()
+                )
+                clients[norm(cname)] = cid
+                new_clients += 1
+            key = (cid, norm(r.campaign_name))
+            camp_id = (r.campaign_id[:64] if r.campaign_id else None) or camps.get(key)
+            if camp_id is None:
+                camp_id = slug_id("cmp", cname, r.campaign_name)
+            if camp_id not in known_ids:
+                await conn.execute(
+                    pg_insert(data_campaigns)
+                    .values(
+                        org_id=org_id,
+                        campaign_id=camp_id,
+                        client_id=cid,
+                        name=r.campaign_name[:200],
+                        platform=r.platform or platform or "other",
+                        status="active",
+                    )
+                    .on_conflict_do_nothing()
+                )
+                known_ids.add(camp_id)
+                camps[key] = camp_id
+                new_campaigns += 1
+            camp_of[(r.client_name, r.campaign_id, r.campaign_name)] = camp_id
+            for k in r.extra:
+                field_platforms.setdefault(k, set()).add(r.platform or platform or "other")
+            daily_values.append(
+                {
+                    "org_id": org_id,
+                    "campaign_id": camp_id,
+                    "day": r.day,
+                    "impressions": r.impressions,
+                    "clicks": r.clicks,
+                    "spend": r.spend,
+                    "conversions": r.conversions,
+                    "revenue": r.revenue,
+                    "extra": r.extra or None,
+                    "import_id": import_id,
+                    # a file with breakdowns gives campaign totals only where none were imported for that day
+                    "source": "rollup" if result.dims else "campaign",
+                }
+            )
+        # Two file rows can resolve to the same campaign and day (e.g. ID column and name both given):
+        # keep the figures added together rather than letting the second overwrite the first.
+        merged: dict[tuple[str, date], dict[str, Any]] = {}
+        for v in daily_values:
+            k = (v["campaign_id"], v["day"])
+            if k in merged:
+                for m in ("impressions", "clicks", "spend", "conversions", "revenue"):
+                    merged[k][m] += v[m]
+                if v["extra"]:
+                    merged[k]["extra"] = {**(merged[k]["extra"] or {}), **v["extra"]}
+            else:
+                merged[k] = v
+        values = list(merged.values())
+        new_fields = await self._save_fields(conn, org_id, result, field_platforms)
+        new_fields += await self._save_dimensions(conn, org_id, result, platform)
+        detail_rows, kept_campaign_days = 0, 0
+        if result.dims:
+            detail_rows = await self._save_detail(conn, org_id, import_id, result, camp_of)
+            kept_campaign_days = await conn.scalar(
+                select(func.count())
+                .select_from(data_daily)
+                .where(
+                    and_(
+                        data_daily.c.org_id == org_id,
+                        data_daily.c.source == "campaign",
+                        tuple_(data_daily.c.campaign_id, data_daily.c.day).in_(
+                            [(v["campaign_id"], v["day"]) for v in values]
+                        ),
+                    )
+                )
+            )
+        # Core figures are replaced; extra fields are merged, so a second report for the same days (say,
+        # impression share) adds its columns to the first instead of wiping them.
+        empty = cast(literal_column("'{}'"), JSONB)
+        for i in range(0, len(values), BATCH):
+            stmt = pg_insert(data_daily).values(values[i : i + BATCH])
+            await conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["org_id", "campaign_id", "day"],
+                    set_={
+                        "impressions": stmt.excluded.impressions,
+                        "clicks": stmt.excluded.clicks,
+                        "spend": stmt.excluded.spend,
+                        "conversions": stmt.excluded.conversions,
+                        "revenue": stmt.excluded.revenue,
+                        "extra": func.coalesce(data_daily.c.extra, empty).op("||")(
+                            func.coalesce(stmt.excluded.extra, empty)
+                        ),
+                        "import_id": stmt.excluded.import_id,
+                        "source": stmt.excluded.source,
+                        "updated_at": func.now(),
+                    },
+                    # campaign totals from finer rows never replace figures imported at campaign level
+                    where=(data_daily.c.source == "rollup") if result.dims else None,
+                )
+            )
+        return {
+            "daily_rows": len(values),
+            "new_clients": new_clients,
+            "new_campaigns": new_campaigns,
+            "rows_rejected": result.rows_rejected,
+            "extra_fields": len([k for k in result.filled if result.filled[k]]),
+            "new_fields": new_fields,
+            "level": grain_label(result.grain),
+            "detail_rows": detail_rows,
+            "campaign_days_kept": kept_campaign_days,
+            "client_name": client_name if "client" in result.missing else None,
+            "platform": platform if "platform" in result.missing else None,
+        }
+
+    async def save_table(
+        self,
+        org_id: uuid.UUID,
+        table: Table,
+        *,
+        write_id: uuid.UUID,
+        client_name: str | None = None,
+        platform: str | None = None,
+    ) -> dict[str, Any]:
+        """Check and save rows that didn't come from an uploaded file (a platform connector's pull). Column names
+        follow export headers, so the same matching, field types and breakdown rules apply."""
+        async with self.db.begin() as conn:
+            result = check(table, None, await self._catalogue(conn, org_id))
+            if result.extra.get("blocking"):
+                raise DataError(result.extra["blocking"])
+            if not result.rows:
+                return {"daily_rows": 0, "detail_rows": 0, "rows_rejected": result.rows_rejected, "warnings": []}
+            out = await self._write_rows(conn, org_id, result, client_name, platform, write_id)
+        return {**out, "warnings": result.warnings[:10], "errors": [e.to_json() for e in result.errors[:10]]}
 
     async def discard_import(self, org_id: uuid.UUID, import_id: uuid.UUID) -> None:
         async with self.db.begin() as conn:
@@ -673,6 +738,8 @@ class DataStore:
             )
 
     async def list_imports(self, org_id: uuid.UUID, limit: int = 20) -> list[dict[str, Any]]:
+        if self.clients is not None:  # a file can hold any client's figures
+            return []
         async with self.db.connect() as conn:
             rows = await conn.execute(
                 select(
@@ -1014,16 +1081,20 @@ class StoreProductAPI:
 
     async def call(self, ctx: ToolContext, tool_name: str, params: dict[str, Any]) -> dict[str, Any]:
         org = ctx.org_id
+        store = self.store.for_clients(ctx.client_ids)  # a member limited to some clients sees only those
         as_of = await self.store.data_as_of(org)
         if tool_name == "list_clients":
-            rows = [{"client_id": c["client_id"], "name": c["name"]} for c in await self.store.list_clients(org)]
-            return {"data_as_of": as_of, "rows": rows, **({} if rows else {"note": NO_DATA_NOTE})}
+            rows = [{"client_id": c["client_id"], "name": c["name"]} for c in await store.list_clients(org)]
+            empty_note = LIMITED_NOTE if ctx.client_ids is not None else NO_DATA_NOTE
+            return {"data_as_of": as_of, "rows": rows, **({} if rows else {"note": empty_note})}
         if tool_name == "list_campaigns":
-            rows = await self.store.list_campaigns(org, params.get("client_id"), params.get("status"))
+            rows = await store.list_campaigns(org, params.get("client_id"), params.get("status"))
             out = {"data_as_of": as_of, "currency": ctx.org_currency, "rows": rows}
-            return out if rows or params else {**out, "note": NO_DATA_NOTE}
+            return (
+                out if rows or params else {**out, "note": LIMITED_NOTE if ctx.client_ids is not None else NO_DATA_NOTE}
+            )
         if tool_name == "get_campaign_details":
-            return {"data_as_of": as_of, "currency": ctx.org_currency, **(await self._campaign(org, params))}
+            return {"data_as_of": as_of, "currency": ctx.org_currency, **(await self._campaign(store, org, params))}
         if tool_name == "get_campaign_performance":
             return await self._performance(ctx, params, as_of)
         if tool_name == "get_budget_pacing":
@@ -1032,9 +1103,9 @@ class StoreProductAPI:
             return {"rows": _help(params.get("query", ""))}
         raise ToolInputError(f"unsupported tool {tool_name}")
 
-    async def _campaign(self, org_id: uuid.UUID, params: dict[str, Any]) -> dict[str, Any]:
+    async def _campaign(self, store: DataStore, org_id: uuid.UUID, params: dict[str, Any]) -> dict[str, Any]:
         try:
-            return await self.store.get_campaign(org_id, params["campaign_id"])
+            return await store.get_campaign(org_id, params["campaign_id"])
         except NotFound as exc:
             raise ToolInputError(f"campaign {params['campaign_id']!r} not found (use list_campaigns)") from exc
 
@@ -1053,6 +1124,8 @@ class StoreProductAPI:
             scope = scope.where(c.client_id == params["client_id"])
         else:
             raise ToolInputError("give campaign_id or client_id")
+        if ctx.client_ids is not None:  # a member limited to some clients: others look like they don't exist
+            scope = scope.where(c.client_id.in_(ctx.client_ids))
         breakdown = params.get("breakdown", "none")
         key_col = {"platform": c.platform, "day": d.day, "campaign": c.name}.get(breakdown)
         sums = [
@@ -1068,6 +1141,8 @@ class StoreProductAPI:
             where = and_(where, c.campaign_id == params["campaign_id"])
         else:
             where = and_(where, c.client_id == params["client_id"])
+        if ctx.client_ids is not None:
+            where = and_(where, c.client_id.in_(ctx.client_ids))
         async with self.store.db.connect() as conn:
             camps = (await conn.execute(scope.order_by(c.name))).all()
             if not camps:
@@ -1103,7 +1178,7 @@ class StoreProductAPI:
         return out
 
     async def _pacing(self, ctx: ToolContext, params: dict[str, Any], as_of: str | None) -> dict[str, Any]:
-        camp = await self._campaign(ctx.org_id, params)
+        camp = await self._campaign(self.store.for_clients(ctx.client_ids), ctx.org_id, params)
         if camp["budget"] is None:
             raise ToolInputError("this campaign has no budget saved; it can be added in the Data tab")
         if not camp["flight_start"] or not camp["flight_end"]:
@@ -1159,9 +1234,16 @@ class StoreProductAPI:
                 changes["name"] = str(params["new_name"])[:200]
             else:
                 raise ToolInputError(f"unsupported write {tool_name}")
+            allowed = data_campaigns.c.client_id.in_(ctx.client_ids) if ctx.client_ids is not None else true()
             res = await conn.execute(
                 update(data_campaigns)
-                .where(and_(data_campaigns.c.org_id == org, data_campaigns.c.campaign_id == params["campaign_id"]))
+                .where(
+                    and_(
+                        data_campaigns.c.org_id == org,
+                        data_campaigns.c.campaign_id == params["campaign_id"],
+                        allowed,
+                    )
+                )
                 .values(**changes, updated_at=func.now())
                 .returning(*data_campaigns.c)
             )

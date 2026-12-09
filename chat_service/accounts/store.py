@@ -480,6 +480,28 @@ class AccountStore:
             )
         return {"user_id": str(user_id), "status": status, **({"role": role} if role else {})}
 
+    async def set_member_clients(
+        self, org_id: uuid.UUID, user_id: uuid.UUID, client_ids: list[str] | None, by: uuid.UUID
+    ) -> dict[str, Any]:
+        """Limit a member or planner to some of the agency's clients (None = every client). Admins see them all."""
+        m = auth_memberships.c
+        async with self.db.begin() as conn:
+            cur = (
+                await conn.execute(
+                    select(m.role, m.status).where(and_(m.org_id == org_id, m.user_id == user_id)).with_for_update()
+                )
+            ).first()
+            if cur is None or cur.status != "active":
+                raise NotFound("not a member of this agency")
+            if cur.role == "org_admin" and client_ids is not None:
+                raise AccountError("Admins see every client. Make them a member or planner first.")
+            await conn.execute(
+                update(auth_memberships)
+                .where(and_(m.org_id == org_id, m.user_id == user_id))
+                .values(client_ids=client_ids, decided_by=by, decided_at=func.now())
+            )
+        return {"user_id": str(user_id), "client_ids": client_ids}
+
     async def only_in_org(self, user_id: uuid.UUID, org_id: uuid.UUID) -> bool:
         """True when the person belongs to no other agency: only then may this agency's admin reset their password
         (an admin of one agency must not be able to take over someone who also works for another)."""

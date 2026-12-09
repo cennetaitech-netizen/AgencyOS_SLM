@@ -17,6 +17,7 @@ or — for reach and frequency — a value only where a single campaign-day is s
 
 from __future__ import annotations
 
+import copy
 import re
 import uuid
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import Date, Numeric, and_, case, cast, func, select
+from sqlalchemy import Date, Numeric, and_, case, cast, func, select, true
 from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -256,6 +257,16 @@ def _empty_totals() -> dict[str, Any]:
 class Charts:
     def __init__(self, db: AsyncEngine) -> None:
         self.db = db
+        self.clients: tuple[str, ...] | None = None  # set by for_clients: the only clients this view may read
+
+    def for_clients(self, clients: tuple[str, ...] | None) -> Charts:
+        """A view limited to some clients (a member their agency limited), or the engine itself. Every query then
+        leaves other clients out, so their figures, names and breakdown values never show."""
+        if clients is None:
+            return self
+        view = copy.copy(self)
+        view.clients = tuple(clients)
+        return view
 
     # ------------------------------------------------------------------ the query engine
 
@@ -379,10 +390,21 @@ class Charts:
             for key in sorted({k for g in grains for k in g.split("|")}):
                 grain = pick_grain(grains, {key})
                 col = data_detail.c.dims[key].astext
+                allowed = true()
+                if self.clients is not None:  # only values from the clients this person may see
+                    allowed = data_detail.c.campaign_id.in_(
+                        select(data_campaigns.c.campaign_id).where(
+                            and_(data_campaigns.c.org_id == org_id, data_campaigns.c.client_id.in_(self.clients))
+                        )
+                    )
                 top = (
                     await conn.execute(
                         select(col.label("v"))
-                        .where(and_(data_detail.c.org_id == org_id, data_detail.c.grain == grain, col.is_not(None)))
+                        .where(
+                            and_(
+                                data_detail.c.org_id == org_id, data_detail.c.grain == grain, col.is_not(None), allowed
+                            )
+                        )
                         .group_by(col)
                         .order_by(func.sum(data_detail.c.spend).desc(), col)
                         .limit(values)
@@ -430,7 +452,11 @@ class Charts:
         if spec.campaign_id:
             name = await conn.scalar(
                 select(data_campaigns.c.name).where(
-                    and_(data_campaigns.c.org_id == org_id, data_campaigns.c.campaign_id == spec.campaign_id)
+                    and_(
+                        data_campaigns.c.org_id == org_id,
+                        data_campaigns.c.campaign_id == spec.campaign_id,
+                        data_campaigns.c.client_id.in_(self.clients) if self.clients is not None else true(),
+                    )
                 )
             )
             if name is None:
@@ -439,11 +465,14 @@ class Charts:
                         and_(data_clients.c.org_id == org_id, data_clients.c.client_id == spec.campaign_id)
                     )
                 )
-                if is_client is not None:  # models sometimes pass the client's ID as the campaign
+                if is_client is not None and (self.clients is None or spec.campaign_id in self.clients):
+                    # models sometimes pass the client's ID as the campaign
                     raise NotFound(f"{spec.campaign_id!r} is a client ID, not a campaign: pass it as client_id")
                 raise NotFound(f"campaign {spec.campaign_id!r} not found")
             parts.append(name)
         elif spec.client_id:
+            if self.clients is not None and spec.client_id not in self.clients:
+                raise NotFound(f"client {spec.client_id!r} not found")
             name = await conn.scalar(
                 select(data_clients.c.name).where(
                     and_(data_clients.c.org_id == org_id, data_clients.c.client_id == spec.client_id)
@@ -458,13 +487,14 @@ class Charts:
             parts.append(f"{label_of(k)}: {v}")
         return " · ".join(parts) or None
 
-    @staticmethod
-    def _from_where(org_id: uuid.UUID, spec: ChartSpec, d_from: date, d_to: date, src: Source = CAMPAIGN):
+    def _from_where(self, org_id: uuid.UUID, spec: ChartSpec, d_from: date, d_to: date, src: Source = CAMPAIGN):
         c, d, cl = data_campaigns.c, src.table.c, data_clients.c
         joined = src.table.join(data_campaigns, and_(c.org_id == d.org_id, c.campaign_id == d.campaign_id)).outerjoin(
             data_clients, and_(cl.org_id == c.org_id, cl.client_id == c.client_id)
         )
         conds = [d.org_id == org_id, d.day >= d_from, d.day <= d_to]
+        if self.clients is not None:
+            conds.append(c.client_id.in_(self.clients))
         if src.grain:
             conds.append(d.grain == src.grain)
             for k, v in (spec.filters or {}).items():
@@ -964,7 +994,9 @@ def chart_tool(charts: Charts) -> Tool:
         except ValidationError as exc:
             raise ToolInputError(first_error(exc)) from exc
         try:
-            return await charts.run(ctx.org_id, spec, rng, currency=ctx.org_currency, today=org_today(ctx.org_timezone))
+            return await charts.for_clients(ctx.client_ids).run(
+                ctx.org_id, spec, rng, currency=ctx.org_currency, today=org_today(ctx.org_timezone)
+            )
         except DataError as exc:
             hint = "" if "field" in str(exc) else " (use list_clients / list_campaigns)"
             raise ToolInputError(f"{exc}{hint}") from exc
@@ -1069,7 +1101,7 @@ def field_tools(charts: Charts) -> list[Tool]:
     date_prop = {"type": "string", "format": "date", "pattern": r"^\d{4}-\d{2}-\d{2}$"}
 
     async def find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        return await charts.find_fields(ctx.org_id, args.get("query") or "")
+        return await charts.for_clients(ctx.client_ids).find_fields(ctx.org_id, args.get("query") or "")
 
     async def get(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -1077,7 +1109,7 @@ def field_tools(charts: Charts) -> list[Tool]:
         except ValidationError as exc:
             raise ToolInputError(first_error(exc)) from exc
         try:
-            return await charts.metrics(
+            return await charts.for_clients(ctx.client_ids).metrics(
                 ctx.org_id,
                 list(dict.fromkeys(args["fields"])),
                 rng,

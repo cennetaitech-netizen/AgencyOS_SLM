@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { ChatApiClient } from "../../api/client";
-import type { AgencySummary, MemberRole, SSOSettings, TeamAccount, TeamMember } from "../../types";
+import type { AgencySummary, DataClient, MemberRole, SSOSettings, TeamAccount, TeamMember } from "../../types";
 
 const errorText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 const ROLE_OPTIONS: [MemberRole, string, string][] = [
-  ["member", "Member", "chats and views data"],
+  ["member", "Member", "chats and views data (all clients, or only some)"],
   ["planner", "Planner", "also imports and edits data and dashboards"],
   ["org_admin", "Admin", "also manages people, billing and settings"],
 ];
@@ -77,6 +77,12 @@ function People({ client }: { client: ChatApiClient }) {
   const [error, setError] = useState<string | null>(null);
   const [secret, setSecret] = useState<{ label: string; value: string } | null>(null);
   const [approveAs, setApproveAs] = useState<Record<string, MemberRole>>({});
+  const [clients, setClients] = useState<DataClient[]>([]);
+  const [choosing, setChoosing] = useState<string | null>(null); // whose clients are being changed
+
+  useEffect(() => {
+    client.listDataClients().then(setClients).catch(() => undefined);
+  }, [client]);
 
   const load = useCallback(
     () =>
@@ -174,6 +180,7 @@ function People({ client }: { client: ChatApiClient }) {
               <tr>
                 <th scope="col">Person</th>
                 <th scope="col">Role</th>
+                <th scope="col">Sees</th>
                 <th scope="col">Signs in with</th>
                 <th scope="col">Last signed in</th>
                 <th scope="col">
@@ -194,6 +201,38 @@ function People({ client }: { client: ChatApiClient }) {
                       value={p.role}
                       onChange={(r) => void run(() => client.setMemberRole(p.user_id, r), "Couldn't change the role.")}
                     />
+                  </td>
+                  <td>
+                    {choosing === p.user_id ? (
+                      <ClientPicker
+                        name={p.name}
+                        clients={clients}
+                        value={p.client_ids ?? null}
+                        onCancel={() => setChoosing(null)}
+                        onSave={(ids) =>
+                          void run(async () => {
+                            await client.setMemberClients(p.user_id, ids);
+                            setChoosing(null);
+                          }, "Couldn't change their clients.")
+                        }
+                      />
+                    ) : (
+                      <>
+                        {p.role === "org_admin" || !p.client_ids
+                          ? "Every client"
+                          : p.client_ids.map((id) => clients.find((c) => c.client_id === id)?.name ?? id).join(", ")}
+                        {p.role !== "org_admin" && clients.length > 0 && (
+                          <button
+                            type="button"
+                            className="aos-btn aos-btn--link"
+                            aria-label={`Change which clients ${p.name} sees`}
+                            onClick={() => setChoosing(p.user_id)}
+                          >
+                            Change
+                          </button>
+                        )}
+                      </>
+                    )}
                   </td>
                   <td>{p.sign_in.map((s) => (s === "sso" ? "SSO" : "Password")).join(", ") || "–"}</td>
                   <td>{p.last_login_at ? new Date(p.last_login_at).toLocaleDateString() : "Not yet"}</td>
@@ -232,6 +271,65 @@ function People({ client }: { client: ChatApiClient }) {
 
       <AddPerson client={client} onAdded={(temp, email) => (temp && setSecret({ label: `First password for ${email}:`, value: temp }), void load())} onError={setError} />
     </>
+  );
+}
+
+/** Every client, or only some: someone limited to some clients views only those clients' data, dashboards and chat
+ * answers, and can't import or change data. */
+function ClientPicker({
+  name,
+  clients,
+  value,
+  onSave,
+  onCancel,
+}: {
+  name: string;
+  clients: DataClient[];
+  value: string[] | null;
+  onSave: (ids: string[] | null) => void;
+  onCancel: () => void;
+}) {
+  const [all, setAll] = useState(value === null);
+  const [chosen, setChosen] = useState<Set<string>>(new Set(value ?? []));
+  const toggle = (id: string) =>
+    setChosen((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  return (
+    <fieldset className="aos-client-picker">
+      <legend>Which clients {name} sees</legend>
+      <label className="aos-check">
+        <input type="radio" checked={all} onChange={() => setAll(true)} /> <span>Every client</span>
+      </label>
+      <label className="aos-check">
+        <input type="radio" checked={!all} onChange={() => setAll(false)} /> <span>Only these (view only)</span>
+      </label>
+      {!all && (
+        <div className="aos-client-picker__list">
+          {clients.map((c) => (
+            <label key={c.client_id} className="aos-check">
+              <input type="checkbox" checked={chosen.has(c.client_id)} onChange={() => toggle(c.client_id)} /> <span>{c.name}</span>
+            </label>
+          ))}
+        </div>
+      )}
+      <div className="aos-row">
+        <button
+          type="button"
+          className="aos-btn aos-btn--primary"
+          disabled={!all && chosen.size === 0}
+          onClick={() => onSave(all ? null : clients.filter((c) => chosen.has(c.client_id)).map((c) => c.client_id))}
+        >
+          Save
+        </button>
+        <button type="button" className="aos-btn" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </fieldset>
   );
 }
 

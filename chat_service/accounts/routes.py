@@ -68,6 +68,11 @@ class RoleBody(BaseModel):
     role: Role
 
 
+class ClientsBody(BaseModel):
+    # None = every client; a list = only those (client IDs from the Data tab)
+    client_ids: list[str] | None = Field(default=None, max_length=500)
+
+
 class ResetBody(BaseModel):
     password: str | None = Field(default=None, max_length=200)
     generate_password: bool = False
@@ -511,6 +516,22 @@ def register_account_routes(app: FastAPI, services, principal, require_role, aud
         if not m or m["status"] != "active":
             raise NotFound("not a member of this agency")
         return await store(svc).set_member(p.org_id, user_id, status="active", role=body.role, by=p.user_id)
+
+    @app.put("/chat/team/members/{user_id}/clients", dependencies=[audited("member_clients_changed", "self")])
+    @_errors
+    async def set_clients(user_id: uuid.UUID, body: ClientsBody, p: Principal = Depends(admin), svc=Depends(services)):
+        """Limit someone to some of the agency's clients: they then see only those clients' data, dashboards and chat
+        answers, and can't import or change data."""
+        chosen = None
+        if body.client_ids is not None:
+            known = {c["client_id"] for c in await svc.data.list_clients(p.org_id)}
+            chosen = list(dict.fromkeys(body.client_ids))
+            unknown = [c for c in chosen if c not in known]
+            if unknown:
+                raise AccountError(f"No such client: {', '.join(unknown[:3])}.")
+            if not chosen:
+                raise AccountError("Choose at least one client, or give access to every client.")
+        return await store(svc).set_member_clients(p.org_id, user_id, chosen, p.user_id)
 
     @app.delete("/chat/team/members/{user_id}", dependencies=[audited("member_removed", "self")])
     @_errors

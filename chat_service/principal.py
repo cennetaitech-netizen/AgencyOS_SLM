@@ -14,6 +14,13 @@ class Principal:
     roles: tuple[str, ...] = ()
     credential: str | None = field(default=None, repr=False)  # forwarded to the product API as the user
     workspace_id: uuid.UUID | None = None
+    # The clients this person may see, when their agency limits them to some (None = every client). Admins and
+    # AgencyOS staff are never limited.
+    client_ids: tuple[str, ...] | None = None
+
+    @property
+    def restricted(self) -> bool:
+        return self.client_ids is not None
 
     @property
     def primary_role(self) -> str:
