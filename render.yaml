@@ -71,6 +71,8 @@ envVarGroups:
         value: https://api.together.xyz/v1
       - key: CHAT_MODEL_NAME
         value: Qwen/Qwen2.5-7B-Instruct-Turbo
+      - key: CHAT_DEFAULT_CURRENCY  # new organisations use the sample data's currency
+        value: INR
       - key: CHAT_GLOBAL_DAILY_HOST_TOKEN_CEILING  # spending cap: at most 5M model tokens a day, all testers
         value: "5000000"
       - key: CHAT_DATA_ENCRYPTION_KEYS  # encrypts stored tool results

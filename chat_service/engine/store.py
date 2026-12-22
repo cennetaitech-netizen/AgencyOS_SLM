@@ -33,14 +33,15 @@ class OrgSettings:
 
 
 class OrgSettingsStore:
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, default_currency: str = "USD") -> None:
         self.engine = engine
+        self.default_currency = default_currency  # for organisations without settings yet (CHAT_DEFAULT_CURRENCY)
 
     async def get(self, org_id: uuid.UUID) -> OrgSettings:
         async with self.engine.connect() as conn:
             row = (await conn.execute(select(chat_org_settings).where(chat_org_settings.c.org_id == org_id))).first()
         if row is None:
-            return OrgSettings(org_id, False, None, "UTC", "USD", False)
+            return OrgSettings(org_id, False, None, "UTC", self.default_currency, False)
         return OrgSettings(
             org_id, row.chat_enabled, row.billing_mode, row.timezone, row.currency, row.training_consent, row.model_pin
         )
@@ -58,7 +59,8 @@ class OrgSettingsStore:
         }
         values = {k: v for k, v in values.items() if k in allowed}
         async with self.engine.begin() as conn:
-            stmt = pg_insert(chat_org_settings).values(org_id=org_id, **values)
+            # a new organisation starts in the default currency; an existing one keeps its own
+            stmt = pg_insert(chat_org_settings).values(org_id=org_id, **({"currency": self.default_currency} | values))
             if values:
                 stmt = stmt.on_conflict_do_update(index_elements=["org_id"], set_={**values, "updated_at": func.now()})
             else:

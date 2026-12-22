@@ -201,7 +201,10 @@ export function BillingPage({ client, onCheckout = (url) => window.location.assi
                 <dd>{sub.subscription.status.replace("_", " ")}</dd>
               </dl>
             ) : (
-              <p className="aos-muted">No subscription. You're using prepaid tokens.</p>
+              <p className="aos-muted">
+                No subscription. You're using prepaid tokens. An org admin can choose a plan in Settings, under Plan &amp;
+                spend.
+              </p>
             )}
           </section>
 

@@ -120,9 +120,10 @@ async def _enable_org(org_id: uuid.UUID) -> None:
     from chat_service.db import create_engine
     from chat_service.engine.store import OrgSettingsStore
 
-    engine = create_engine(get_settings().database_url)
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
     try:
-        await OrgSettingsStore(engine).upsert(org_id, chat_enabled=True)
+        await OrgSettingsStore(engine, settings.default_currency).upsert(org_id, chat_enabled=True)
     finally:
         await engine.dispose()
 

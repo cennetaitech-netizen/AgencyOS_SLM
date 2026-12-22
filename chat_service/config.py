@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     # (chat_service/invites.py). Staff create links in the test site or with `python -m chat_service.invites`.
     invite_secret: str = Field(default="", repr=False)
     invite_default_days: int = 30
+    # Currency for organisations that haven't set one: budgets, limits and the model's [Context] line use it.
+    default_currency: str = Field(default="USD", min_length=3, max_length=3)
     # Serve the test site's web pages (the widget's pilot app, built into the image at /app/web) from this folder.
     web_dir: str | None = None
 
