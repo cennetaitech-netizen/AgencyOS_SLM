@@ -193,3 +193,39 @@ def test_render_blueprint_settings_exist_and_are_safe():
     assert web["healthCheckPath"] == "/readyz" and web["preDeployCommand"] == "alembic upgrade head"
     for db in blueprint["databases"]:
         assert db["ipAllowList"] == []  # not reachable from the internet
+
+
+async def test_new_orgs_start_in_the_default_currency_and_keep_their_own(invite_client):
+    c = await invite_client(default_currency="INR")
+    staff = _auth("staff", "AgencyOS")
+    r = await c.post("/chat/admin/invites", json={"name": "Priya", "org_name": "Gamma Media"}, headers=staff)
+    tester = {"Authorization": "Bearer " + r.json()["path"].split("=", 1)[1]}
+    assert (await c.get("/chat/settings", headers=tester)).json()["currency"] == "INR"
+    # staff change it; a later invite for the same organisation doesn't reset it
+    org_id = r.json()["org_id"]
+    assert (
+        await c.put(f"/chat/admin/orgs/{org_id}/settings", json={"currency": "USD"}, headers=staff)
+    ).status_code == 200
+    await c.post("/chat/admin/invites", json={"name": "Ravi", "org_name": "Gamma Media"}, headers=staff)
+    assert (await c.get("/chat/settings", headers=tester)).json()["currency"] == "USD"
+
+
+async def test_staff_publish_plans_that_org_admins_can_subscribe_to(invite_client):
+    c = await invite_client(default_currency="INR")
+    staff = _auth("staff", "AgencyOS")
+    plan = {"name": "Starter", "monthly_fee_minor": 499_900, "currency": "INR", "monthly_included_tokens": 2_000_000}
+    assert (await c.put("/chat/admin/plans/pilot-starter", json=plan, headers=_auth("org_admin"))).status_code == 403
+    assert (await c.put("/chat/admin/plans/pilot-starter", json=plan, headers=staff)).status_code == 200
+    admin = _auth("org_admin", "Delta Media")
+    await c.post("/chat/admin/invites", json={"name": "A", "org_name": "Delta Media"}, headers=staff)
+    assert "pilot-starter" in [p["plan_id"] for p in (await c.get("/chat/plans", headers=admin)).json()["plans"]]
+    assert (
+        await c.post("/chat/billing/subscription", json={"plan_id": "pilot-starter"}, headers=admin)
+    ).status_code in (
+        200,
+        201,
+    )
+    # stop offering it: hidden from the list
+    hidden = await c.put("/chat/admin/plans/pilot-starter", json=plan | {"active": False}, headers=staff)
+    assert hidden.status_code == 200
+    assert "pilot-starter" not in [p["plan_id"] for p in (await c.get("/chat/plans", headers=admin)).json()["plans"]]

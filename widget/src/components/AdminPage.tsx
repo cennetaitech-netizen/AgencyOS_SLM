@@ -559,8 +559,12 @@ function PlanAndSpend({ client }: { client: ChatApiClient }) {
           You're on <strong>{sub.plan_name}</strong> until {new Date(sub.current_period_end).toLocaleDateString()}.
           {sub.pending_plan_id && <> Changing to {plans.find((p) => p.plan_id === sub.pending_plan_id)?.name ?? sub.pending_plan_id} at renewal.</>}
         </p>
+      ) : plans.length ? (
+        <p className="aos-muted">No subscription. You're using prepaid tokens. Choose a plan below to subscribe.</p>
       ) : (
-        <p className="aos-muted">No subscription. You're using prepaid tokens.</p>
+        <p className="aos-muted">
+          No plans are offered yet. You're using prepaid tokens. Plans appear here when AgencyOS publishes its prices.
+        </p>
       )}
       <div className="aos-packs">
         {plans.map((p) => (

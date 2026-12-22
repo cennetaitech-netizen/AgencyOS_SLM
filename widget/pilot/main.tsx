@@ -1,7 +1,7 @@
 // AgencyOS Assistant test site: testers sign in with an invite link (?invite=…); staff create links in "Testers".
 import { StrictMode, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AdminPage, AssistantPanel, BillingPage, ChatApiClient, FEEDBACK_REASONS } from "../src";
+import { AdminPage, AssistantPanel, BillingPage, ChatApiClient, FEEDBACK_REASONS, type Plan } from "../src";
 import "./pilot.css";
 
 const TOKEN_KEY = "aos.invite";
@@ -9,7 +9,7 @@ const STAFF_ROLE = "agencyos_staff";
 const ADMIN_ROLE = "org_admin";
 
 type Me = { user_id: string; org_id: string; display_name: string; roles: string[] };
-type Page = "chat" | "billing" | "settings" | "testers" | "models" | "feedback";
+type Page = "chat" | "billing" | "settings" | "testers" | "models" | "feedback" | "plans";
 type ModelState = { available_models: string[]; default_model: string };
 type CreatedInvite = { name: string; org_name: string; role: string; expires_at: string; link: string };
 
@@ -343,6 +343,177 @@ function Feedback({ token }: { token: string }) {
   );
 }
 
+
+const EMPTY_PLAN = { plan_id: "", name: "", fee: "", currency: "INR", tokens: "", overage: false, overage_price: "" };
+
+function Plans({ token }: { token: string }) {
+  const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [form, setForm] = useState(EMPTY_PLAN);
+  const [msg, setMsg] = useState<{ ok?: string; error?: string }>({});
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+  const load = useCallback(async () => {
+    const r = await fetch("/chat/plans", { headers: { Authorization: `Bearer ${token}` } });
+    if (r.ok) setPlans((await r.json()).plans);
+    else setMsg({ error: "Couldn't load plans." });
+  }, [token]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const set = (k: keyof typeof EMPTY_PLAN) => (e: { target: { value: string; checked?: boolean } }) =>
+    setForm((f) => ({ ...f, [k]: k === "overage" ? Boolean(e.target.checked) : e.target.value }));
+
+  const save = async (body: Record<string, unknown>, id: string, done: string) => {
+    setMsg({});
+    const r = await fetch(`/chat/admin/plans/${encodeURIComponent(id)}`, { method: "PUT", headers, body: JSON.stringify(body) });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      setMsg({ error: typeof d.detail === "string" ? d.detail : "Check the plan's fields and try again." });
+      return false;
+    }
+    setMsg({ ok: done });
+    await load();
+    return true;
+  };
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const id = form.plan_id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+    if (!id) return setMsg({ error: "Give the plan a short ID, e.g. starter." });
+    const body = {
+      name: form.name.trim(),
+      monthly_fee_minor: Math.round(Number(form.fee) * 100),
+      currency: form.currency.trim().toUpperCase(),
+      monthly_included_tokens: Math.round(Number(form.tokens) * 1_000_000),
+      overage_allowed: form.overage,
+      price_per_1m_tokens_minor: form.overage ? Math.round(Number(form.overage_price) * 100) : null,
+    };
+    if (await save(body, id, `Saved ${body.name}. Org admins can subscribe to it now.`)) setForm(EMPTY_PLAN);
+  }
+
+  const edit = (p: Plan) =>
+    setForm({
+      plan_id: p.plan_id,
+      name: p.name,
+      fee: String(p.monthly_fee_minor / 100),
+      currency: p.currency,
+      tokens: String(p.monthly_included_tokens / 1_000_000),
+      overage: p.overage_allowed,
+      overage_price: p.price_per_1m_tokens_minor ? String(p.price_per_1m_tokens_minor / 100) : "",
+    });
+
+  const hide = (p: Plan) =>
+    save(
+      {
+        name: p.name,
+        monthly_fee_minor: p.monthly_fee_minor,
+        currency: p.currency,
+        monthly_included_tokens: p.monthly_included_tokens,
+        overage_allowed: p.overage_allowed,
+        price_per_1m_tokens_minor: p.price_per_1m_tokens_minor,
+        active: false,
+      },
+      p.plan_id,
+      `${p.name} is no longer offered. Current subscribers keep it until they change plan.`,
+    );
+
+  const money = (minor: number, cur: string) =>
+    new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 2 }).format(minor / 100);
+
+  return (
+    <section className="pilot-card">
+      <h2>Plans</h2>
+      <p className="pilot-muted">
+        The monthly plans org admins can choose in Settings, under Plan &amp; spend. During the pilot, usage is free and
+        tokens are only counted. Subscribing creates an invoice, which staff confirm by hand.
+      </p>
+      {plans && plans.length > 0 ? (
+        <table className="pilot-table">
+          <thead>
+            <tr>
+              <th>Plan</th>
+              <th>Monthly fee</th>
+              <th>Tokens included</th>
+              <th>After that</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {plans.map((p) => (
+              <tr key={p.plan_id}>
+                <td>
+                  <strong>{p.name}</strong> <span className="pilot-muted">({p.plan_id})</span>
+                </td>
+                <td>{money(p.monthly_fee_minor, p.currency)}</td>
+                <td>{(p.monthly_included_tokens / 1_000_000).toLocaleString()}M</td>
+                <td>
+                  {p.overage_allowed && p.price_per_1m_tokens_minor
+                    ? `${money(p.price_per_1m_tokens_minor, p.currency)} per 1M`
+                    : "Stops"}
+                </td>
+                <td className="pilot-row-actions">
+                  <button type="button" className="aos-btn" onClick={() => edit(p)}>
+                    Edit
+                  </button>
+                  <button type="button" className="aos-btn" onClick={() => void hide(p)}>
+                    Stop offering
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        plans && <p>No plans yet. Add the first one below.</p>
+      )}
+      <h3>{form.plan_id && plans?.some((p) => p.plan_id === form.plan_id) ? `Edit ${form.name}` : "Add a plan"}</h3>
+      <form className="pilot-form" onSubmit={submit}>
+        <label>
+          Plan ID
+          <input value={form.plan_id} onChange={set("plan_id")} required maxLength={64} placeholder="e.g. starter" />
+        </label>
+        <label>
+          Name
+          <input value={form.name} onChange={set("name")} required maxLength={80} placeholder="e.g. Starter" />
+        </label>
+        <label>
+          Monthly fee
+          <input type="number" min={0} step="0.01" value={form.fee} onChange={set("fee")} required placeholder="e.g. 4999" />
+        </label>
+        <label>
+          Currency
+          <input value={form.currency} onChange={set("currency")} required minLength={3} maxLength={3} />
+        </label>
+        <label>
+          Tokens included per month (millions)
+          <input type="number" min={0} step="0.1" value={form.tokens} onChange={set("tokens")} required placeholder="e.g. 2" />
+        </label>
+        <label className="pilot-check">
+          <input type="checkbox" checked={form.overage} onChange={set("overage")} />
+          Allow use beyond the allowance, billed per 1M tokens
+        </label>
+        {form.overage && (
+          <label>
+            Price per 1M extra tokens
+            <input type="number" min={0.01} step="0.01" value={form.overage_price} onChange={set("overage_price")} required />
+          </label>
+        )}
+        <div className="pilot-row-actions">
+          <button className="aos-btn aos-btn--primary">Save plan</button>
+          {form.plan_id && (
+            <button type="button" className="aos-btn" onClick={() => setForm(EMPTY_PLAN)}>
+              Clear
+            </button>
+          )}
+        </div>
+      </form>
+      {msg.ok && <p className="pilot-ok" role="status">{msg.ok}</p>}
+      {msg.error && <p className="pilot-error" role="alert">{msg.error}</p>}
+    </section>
+  );
+}
+
 function App() {
   const [token, setToken] = useState<string | null>(() => readToken());
   const [me, setMe] = useState<Me | null>(null);
@@ -421,6 +592,7 @@ function App() {
       ? ([
           ["testers", "Testers"],
           ["models", "Models"],
+          ["plans", "Plans"],
           ["feedback", "Feedback"],
         ] as [Page, string][])
       : []),
@@ -466,6 +638,7 @@ function App() {
         {page === "testers" && <Testers token={token} />}
         {page === "models" && <Models token={token} />}
         {page === "feedback" && <Feedback token={token} />}
+        {page === "plans" && <Plans token={token} />}
       </main>
     </div>
   );

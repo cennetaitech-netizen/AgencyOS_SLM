@@ -118,6 +118,11 @@ Links are shown only once. If someone loses theirs, make a new one. It signs the
 
 **What to tell testers:** "Open this link in Chrome, Safari or Edge, on a computer or phone. Ask the assistant about campaigns, budgets, pacing, audiences or ad copy. The campaign figures are sample data. Use 👍 / 👎 under each answer, and say what was wrong when you click 👎."
 
+## Plans (optional)
+Plans don't exist until you add them, so org admins see "No plans are offered yet" under Settings → Plan & spend. To let testers try subscribing, open the **Plans** tab and add one or more plans: name, monthly fee, tokens included, and whether use beyond the allowance is billed. Edit a plan or stop offering it from the same tab. During the pilot, subscribing creates an invoice that staff confirm by hand; nobody is charged automatically.
+
+New organisations use the currency in `CHAT_DEFAULT_CURRENCY`, which is INR on the test site to match the sample campaign data. Staff can change an organisation's currency, and later invite links don't reset it.
+
 ## 5. Read the feedback
 - Thumbs-down answers and their comments are under staff quality review: `GET /chat/admin/quality/review`. See [docs/chat/](chat/) and the staff endpoints in the README.
 - Each organisation starts with the 200,000-token free trial. Top it up from the staff endpoints (goodwill grant) if a tester runs out.

@@ -102,7 +102,7 @@ class Services:
         self.wallet = WalletService(db, settings)
         self.cipher = FieldCipher(settings.data_encryption_keys)
         self.conversations = ConversationStore(db, self.cipher)
-        self.orgs = OrgSettingsStore(db)
+        self.orgs = OrgSettingsStore(db, settings.default_currency)
         self.auth = auth
         self.payments = payments
         self.notifier = LogNotifier()  # TODO(Phase 6): product email / in-app notifications

@@ -19,6 +19,7 @@ services:
       CHAT_MODELS: ${CHAT_MODELS:-}
       CHAT_DEFAULT_MODEL: ${CHAT_DEFAULT_MODEL:-}
       CHAT_PAYMENT_PROVIDER: manual
+      CHAT_DEFAULT_CURRENCY: INR
       CHAT_GLOBAL_DAILY_HOST_TOKEN_CEILING: "5000000"
     extra_hosts: ["host.docker.internal:host-gateway"]  # Ollama on this computer (Docker Desktop has it already)
   jobs:
