@@ -229,3 +229,17 @@ async def test_staff_publish_plans_that_org_admins_can_subscribe_to(invite_clien
     hidden = await c.put("/chat/admin/plans/pilot-starter", json=plan | {"active": False}, headers=staff)
     assert hidden.status_code == 200
     assert "pilot-starter" not in [p["plan_id"] for p in (await c.get("/chat/plans", headers=admin)).json()["plans"]]
+
+
+async def test_new_tester_sees_the_free_trial_before_their_first_message(invite_client, settings):
+    c = await invite_client()
+    r = await c.post("/chat/admin/invites", json={"name": "Arjun", "org_name": "Lotus Media"}, headers=_auth("staff"))
+    tester = {"Authorization": "Bearer " + r.json()["path"].split("=", 1)[1]}
+    first = (await c.get("/chat/wallet", headers=tester)).json()
+    assert first["spendable"] == settings.free_trial_tokens and first["low_balance"] is False
+    assert [b["source"] for b in first["buckets"]] == ["free_trial"]
+    # opening it again doesn't grant it twice
+    assert (await c.get("/chat/wallet", headers=tester)).json()["spendable"] == settings.free_trial_tokens
+    # an organisation where the assistant is off gets nothing yet
+    off = _auth("org_admin", "Not Enabled Yet Ltd")
+    assert (await c.get("/chat/wallet", headers=off)).json()["spendable"] == 0

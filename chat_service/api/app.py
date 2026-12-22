@@ -387,8 +387,14 @@ def create_app(
 
     @app.get("/chat/wallet")
     async def wallet(p: Principal = Depends(principal), svc: Services = Depends(services)):
-        bal = await svc.wallet.get_balance(p.org_id)
         org = await svc.orgs.get(p.org_id)
+        # Start the free trial when someone first opens the assistant, not at their first message, so a new user
+        # sees their allowance instead of "0 tokens". Only for organisations where the assistant is switched on.
+        if org.chat_enabled and await svc.wallet.ensure_free_trial(p.org_id):
+            await svc.analytics.track(
+                "trial_granted", p.org_id, p.user_id, {"tokens": svc.settings.free_trial_tokens, "on": "first_open"}
+            )
+        bal = await svc.wallet.get_balance(p.org_id)
         return {
             "tokens_available": bal.tokens_available,
             "tokens_reserved": bal.tokens_reserved,
